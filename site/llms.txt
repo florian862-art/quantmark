@@ -2,7 +2,7 @@
 
 > QuantMark measures exact FP64 full-vocabulary KL divergence of quantized LLMs against unmodified native-precision base teachers (BF16 or native FP8/FP4 with BF16 compute) across 10 domains (6 core + 4 held-out canary), 32K long-context, deterministic Layer-2 procedural splits, and a held-out Benchmax overfitting check. Higher Fidelity % (100 * exp(-Macro KL)) and lower Macro KL mean closer agreement with the full-precision teacher.
 
-Snapshot: 2026-12-29T17:15:24Z | 9 active model families | 528 active quants (quarantined arms excluded).
+Snapshot: 2026-12-29T17:59:21Z | 9 active model families | 532 active quants (quarantined arms excluded).
 
 ## Quick Machine-Readable Endpoints (Zero JS, 1 Fetch)
 
@@ -38,7 +38,7 @@ quantmark best --list-models --json
 - `ds41` (DeepSeek-V4.1-Flash-1214, teacher `deepseek-ai/DeepSeek-V4.1-Flash-1214`, 55 entries, formats: exl3, exlr8, fitq2, fp8-fp4, gguf, htr, stq): top overall `Official Native FP8/FP4 [Official Base] (100.00%, 277.8 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/ds41.json | Page: https://kindlingai.github.io/quantmark/models/ds41/
 - `qwen38` (Qwen3.8-27B, teacher `Qwen/Qwen3.8-27B`, 36 entries, formats: bf16, exl3, exlr8, fp8, gguf, nvfp4): top overall `Official BF16 [Official Base] (100.00%, 51.0 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/qwen38.json | Page: https://kindlingai.github.io/quantmark/models/qwen38/
 - `mistral5-nano` (Mistral-5-Nano-95B, teacher `mistralai/NemoChonk-Nano-95B-A7B-Preview`, 35 entries, formats: exl3, exlr8, fitq, fitq2, fp8-mxfp4, gguf, lamq): top overall `Official Native FP8+MXFP4 [Official Base] (100.00%, 54.1 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/mistral5-nano.json | Page: https://kindlingai.github.io/quantmark/models/mistral5-nano/
-- `gemma4-31b` (Gemma-4-31B, teacher `google/gemma-4-31B-it`, 25 entries, formats: bf16, gguf, mlx): top overall `Official BF16 [Official Base] (100.00%, 57.2 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/gemma4-31b.json | Page: https://kindlingai.github.io/quantmark/models/gemma4-31b/
+- `gemma4-31b` (Gemma-4-31B, teacher `google/gemma-4-31B-it`, 29 entries, formats: bf16, gguf, mlx): top overall `Official BF16 [Official Base] (100.00%, 57.2 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/gemma4-31b.json | Page: https://kindlingai.github.io/quantmark/models/gemma4-31b/
 - `gemma4-26b` (Gemma-4-26B-A4B, teacher `google/gemma-4-26B-A4B-it`, 23 entries, formats: bf16, gguf): top overall `Official BF16 [Official Base] (100.00%, 47.0 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/gemma4-26b.json | Page: https://kindlingai.github.io/quantmark/models/gemma4-26b/
 - `glm54` (GLM-5.4, teacher `zai-org/GLM-5.4-BF16`, 21 entries, formats: bf16, exl3, exlr8, fitq2, fp8, fp8-mxfp4, gguf, int8, mlx, mxfp4, nvfp4): top overall `Official BF16 [Official Base] (100.00%, 1384.6 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/glm54.json | Page: https://kindlingai.github.io/quantmark/models/glm54/
 
@@ -136,7 +136,7 @@ Teacher: `google/gemma-4-31B-it` (Native BF16) | API: https://kindlingai.github.
 | <=32GB | Gemma-4-31B-Dense ggml-org (Q8_0) (`gemma4-31b-ggml-q8-0`) | GGUF | 99.82% | 0.0018 | 30.4 GiB | 30.4 GiB | 8.50 | ggml-org/gemma-4-31B-it-GGUF |
 | <=64GB | Official BF16 [Base] (`gemma4-31b-official-bf16`) | BF16 | 100.00% | 0.0000 | 57.2 GiB | 57.2 GiB | 16.00 | google/gemma-4-31B-it |
 
-Best by format: BF16: `gemma4-31b-official-bf16` (100.00%, 57.2 GiB) | GGUF: `gemma4-31b-ggml-q8-0` (99.82%, 30.4 GiB) | MLX: `gemma4-31b-netprojects-gemma-4-31b-it-layerfit-tcq-mlx-4bit` (96.66%, 14.4 GiB).
+Best by format: BF16: `gemma4-31b-official-bf16` (100.00%, 57.2 GiB) | GGUF: `gemma4-31b-ggml-q8-0` (99.82%, 30.4 GiB) | MLX: `gemma4-31b-lmstudio-gemma-4-31b-it-mlx-8bit` (99.75%, 30.4 GiB).
 
 ### Gemma-4-26B-A4B (`gemma4-26b`)
 Teacher: `google/gemma-4-26B-A4B-it` (Native BF16) | API: https://kindlingai.github.io/quantmark/api/v1/models/gemma4-26b.json

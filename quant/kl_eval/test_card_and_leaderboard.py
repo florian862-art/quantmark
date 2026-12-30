@@ -3161,3 +3161,163 @@ def test_empty_tier_near_floor_fallback_contract() -> None:
     html = bl.build_index_html(public=True)
     assert "\u2014" not in html and "&mdash;" not in html.lower()
 
+
+def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Path) -> None:
+    """Include Community in frontier toggle: default OFF, dashed gold overlay on Verified + Community exact only, top-K approx hollow & excluded."""
+    html = bl.build_index_html(public=True)
+    assert 'id="comm-frontier-check"' in html
+    assert 'data-tip="comm_frontier"' in html
+    assert "Include Community in frontier" in html
+    assert "\u2014" not in html and "&mdash;" not in html.lower()
+    assert html.count("AC-AFC80809") == 1
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    assert playwright is not None
+
+    # Synthetic leaderboard: 2 Verified exact arms, 1 Community exact arm that pushes the frontier,
+    # and 1 Community top-K approx arm that sits even higher (must stay hollow and NEVER distort exact frontier).
+    def _arm(slug, label, provider, vram, kl, trust, ranked, mode, complete):
+        fid = round(100.0 * math.exp(-kl), 2)
+        return {
+            "arm": slug,
+            "slug": slug,
+            "family_key": "qwen4",
+            "family_display": "Qwen4-35B-A3B",
+            "display_label": label,
+            "provider": provider,
+            "format": "gguf",
+            "format_label": "GGUF",
+            "trust_tier": trust,
+            "is_primary_ranked": ranked,
+            "scoring_mode": mode,
+            "suite_complete": complete,
+            "gpu_vram_gib": vram,
+            "ram_offload_gib": 0.0,
+            "total_footprint_gib": vram,
+            "effective_bpw": round(vram / 4.0, 2),
+            "bpw_for_plot": round(vram / 4.0, 2),
+            "gpu_bpw": round(vram / 4.0, 2),
+            "total_bpw": round(vram / 4.0, 2),
+            "vram_split_recorded": True,
+            "full": {
+                "macro_all_kl": kl,
+                "fidelity_pct": fid,
+                "is_pareto_optimal": False,
+                "is_pareto_vram": False,
+                "is_pareto_total": False,
+            },
+            "fast": {
+                "macro_all_kl": kl,
+                "fidelity_pct": fid,
+            },
+            "top1_pct": {"full_release": 92.0},
+            "domains": {},
+        }
+
+    arms = [
+        _arm("qwen4-ver-1", "Ver-12G", "Kindling", 12.0, 0.080, "verified", True, "exact_full_vocab", True),
+        _arm("qwen4-ver-2", "Ver-20G", "Kindling", 20.0, 0.040, "verified", True, "exact_full_vocab", True),
+        _arm("qwen4-comm-exact", "Comm-15G-Exact", "CommMaker", 15.0, 0.030, "community", False, "exact_full_vocab", False),
+        _arm("qwen4-comm-topk", "Comm-13G-TopK", "ApproxMaker", 13.0, 0.010, "community", False, "topk_lower_bound", False),
+    ]
+    lb = {
+        "schema_version": "quantmark-leaderboard-v1.0",
+        "models": [
+            {
+                "key": "qwen4",
+                "display_name": "Qwen4-35B-A3B",
+                "short_name": "Qwen4-35B-A3B",
+                "teacher_precision": "BF16",
+                "kv_spec": {"gib_per_128k_bf16": 2.0},
+            }
+        ],
+        "arms": arms,
+        "paired_diffs": [],
+    }
+    site_dir = tmp_path / "comm_frontier_site"
+    (site_dir / "data").mkdir(parents=True, exist_ok=True)
+    (site_dir / "data" / "leaderboard.json").write_text(json.dumps(lb), encoding="utf-8")
+    (site_dir / "index.html").write_text(html, encoding="utf-8")
+    bl.copy_brand_assets(site_dir, public=True)
+
+    import functools
+    import http.server
+    import threading
+
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(site_dir), **kw)
+        def log_message(self, fmt, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            page.route("**/analytics.adaptdigitalsolutions.com/**", lambda r: r.abort())
+            errs = []
+            page.on("pageerror", lambda e: errs.append(str(e)))
+            page.on("console", lambda m: errs.append(m.text) if m.type == "error" and "ERR_FAILED" not in m.text else None)
+            page.goto(f"http://127.0.0.1:{port}/#model=qwen4", wait_until="networkidle", timeout=30000)
+            page.wait_for_timeout(300)
+
+            # 1. Default OFF: verified solid frontier exists, dashed gold overlay absent, approx dot hidden
+            assert not page.locator("#comm-frontier-check").is_checked()
+            assert page.locator("#pareto-svg .p-verified-frontier-line").count() == 1
+            assert page.locator("#pareto-svg .p-comm-frontier-line").count() == 0
+            assert page.locator("#pareto-svg .p-dot-approx").count() == 0
+
+            # 2. Toggle ON: dashed gold overlay appears across Verified + Community exact only
+            page.locator("#comm-frontier-check").check()
+            page.wait_for_timeout(200)
+            assert page.locator("#pareto-svg .p-verified-frontier-line").count() == 1
+            assert page.locator("#pareto-svg .p-verified-frontier-line").get_attribute("data-frontier-slugs") == "qwen4-ver-1,qwen4-ver-2"
+            assert page.locator("#pareto-svg .p-comm-frontier-line").count() == 1
+            comm_slugs_before = page.locator("#pareto-svg .p-comm-frontier-line").get_attribute("data-frontier-slugs")
+            assert comm_slugs_before == "qwen4-ver-1,qwen4-comm-exact"
+            assert page.locator('#pareto-legend [data-leg-comm-frontier="1"]').count() == 1
+            assert page.locator('#pareto-svg [data-slug="qwen4-comm-exact"][data-comm-frontier-dot="1"]').count() == 1
+
+            # 3. Also tick "Community top-20 approx": top-K dot renders hollow/approx AND exact overlay membership is UNCHANGED
+            page.locator("#approx-check").check()
+            page.wait_for_timeout(200)
+            assert page.locator('#pareto-svg .p-dot-approx[data-slug="qwen4-comm-topk"][data-approx="1"]').count() == 1
+            assert page.locator('#pareto-svg [data-slug="qwen4-comm-topk"][data-comm-frontier-dot="1"]').count() == 0
+            assert page.locator('#pareto-legend [data-leg-approx="1"]').count() == 1
+            comm_slugs_after = page.locator("#pareto-svg .p-comm-frontier-line").get_attribute("data-frontier-slugs")
+            assert comm_slugs_after == comm_slugs_before == "qwen4-ver-1,qwen4-comm-exact"
+            pts_after_approx = page.locator("#pareto-svg .p-comm-frontier-line").get_attribute("points")
+            assert len(pts_after_approx.strip().split()) == 2
+
+            # 4. By Hardware mode: dashed gold overlay also works cleanly
+            page.goto(f"http://127.0.0.1:{port}/#hardware=24gb&comm_frontier=1&approx=1", wait_until="networkidle", timeout=30000)
+            page.wait_for_timeout(300)
+            assert page.locator("#comm-frontier-check").is_checked()
+            assert page.locator("#pareto-svg .p-comm-frontier-line").count() == 1
+            assert page.locator('#pareto-svg .p-dot-approx[data-slug="qwen4-comm-topk"]').count() == 1
+            assert not errs, f"Desktop errors: {errs}"
+            ctx.close()
+
+            # 5. Mobile 390px: zero horizontal overflow with both toggles ON
+            mctx = browser.new_context(viewport={"width": 390, "height": 844})
+            mpage = mctx.new_page()
+            mpage.route("**/analytics.adaptdigitalsolutions.com/**", lambda r: r.abort())
+            merrs = []
+            mpage.on("pageerror", lambda e: merrs.append(str(e)))
+            mpage.on("console", lambda m: merrs.append(m.text) if m.type == "error" and "ERR_FAILED" not in m.text else None)
+            mpage.goto(f"http://127.0.0.1:{port}/#model=qwen4&comm_frontier=1&approx=1", wait_until="networkidle", timeout=30000)
+            mpage.wait_for_timeout(300)
+            ov = mpage.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+            assert not merrs, f"Mobile errors: {merrs}"
+            assert ov <= 0, f"Mobile overflow: {ov}px"
+            mctx.close()
+            browser.close()
+    finally:
+        srv.shutdown()
+
+

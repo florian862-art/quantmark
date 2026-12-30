@@ -3174,9 +3174,10 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
     playwright = pytest.importorskip("playwright.sync_api")
     assert playwright is not None
 
-    # Synthetic leaderboard: 2 Verified exact arms, 1 Community exact arm that pushes the frontier,
+    # Synthetic leaderboard: 2 Verified exact arms, 1 Community exact full-10-domain arm that pushes the frontier,
+    # 1 Community partial fast_core arm (is_full_10_domain=False, must NEVER enter exact frontier),
     # and 1 Community top-K approx arm that sits even higher (must stay hollow and NEVER distort exact frontier).
-    def _arm(slug, label, provider, vram, kl, trust, ranked, mode, complete):
+    def _arm(slug, label, provider, vram, kl, trust, ranked, mode, complete, full10=True):
         fid = round(100.0 * math.exp(-kl), 2)
         return {
             "arm": slug,
@@ -3189,6 +3190,7 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
             "format_label": "GGUF",
             "trust_tier": trust,
             "is_primary_ranked": ranked,
+            "is_full_10_domain": full10,
             "scoring_mode": mode,
             "suite_complete": complete,
             "gpu_vram_gib": vram,
@@ -3215,10 +3217,11 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
         }
 
     arms = [
-        _arm("qwen4-ver-1", "Ver-12G", "Kindling", 12.0, 0.080, "verified", True, "exact_full_vocab", True),
-        _arm("qwen4-ver-2", "Ver-20G", "Kindling", 20.0, 0.040, "verified", True, "exact_full_vocab", True),
-        _arm("qwen4-comm-exact", "Comm-15G-Exact", "CommMaker", 15.0, 0.030, "community", False, "exact_full_vocab", False),
-        _arm("qwen4-comm-topk", "Comm-13G-TopK", "ApproxMaker", 13.0, 0.010, "community", False, "topk_lower_bound", False),
+        _arm("qwen4-ver-1", "Ver-12G", "Kindling", 12.0, 0.080, "verified", True, "exact_full_vocab", True, True),
+        _arm("qwen4-ver-2", "Ver-20G", "Kindling", 20.0, 0.040, "verified", True, "exact_full_vocab", True, True),
+        _arm("qwen4-comm-exact", "Comm-15G-Exact", "CommMaker", 15.0, 0.030, "community", False, "exact_full_vocab", False, True),
+        _arm("qwen4-comm-fastcore", "Comm-14G-FastCore", "PartialMaker", 14.0, 0.020, "community", False, "exact_full_vocab", False, False),
+        _arm("qwen4-comm-topk", "Comm-13G-TopK", "ApproxMaker", 13.0, 0.010, "community", False, "topk_lower_bound", False, False),
     ]
     lb = {
         "schema_version": "quantmark-leaderboard-v1.0",
@@ -3240,7 +3243,6 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
     (site_dir / "index.html").write_text(html, encoding="utf-8")
     bl.copy_brand_assets(site_dir, public=True)
 
-    import functools
     import http.server
     import threading
 
@@ -3268,11 +3270,12 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
 
             # 1. Default OFF: verified solid frontier exists, dashed gold overlay absent, approx dot hidden
             assert not page.locator("#comm-frontier-check").is_checked()
+            assert page.locator("#comm-frontier-label").inner_text() == "Include Community in frontier (1)"
             assert page.locator("#pareto-svg .p-verified-frontier-line").count() == 1
             assert page.locator("#pareto-svg .p-comm-frontier-line").count() == 0
             assert page.locator("#pareto-svg .p-dot-approx").count() == 0
 
-            # 2. Toggle ON: dashed gold overlay appears across Verified + Community exact only
+            # 2. Toggle ON: dashed gold overlay appears across Verified + Community exact 10-domain only (partial fast_core excluded)
             page.locator("#comm-frontier-check").check()
             page.wait_for_timeout(200)
             assert page.locator("#pareto-svg .p-verified-frontier-line").count() == 1
@@ -3282,6 +3285,7 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
             assert comm_slugs_before == "qwen4-ver-1,qwen4-comm-exact"
             assert page.locator('#pareto-legend [data-leg-comm-frontier="1"]').count() == 1
             assert page.locator('#pareto-svg [data-slug="qwen4-comm-exact"][data-comm-frontier-dot="1"]').count() == 1
+            assert page.locator('#pareto-svg [data-slug="qwen4-comm-fastcore"][data-comm-frontier-dot="1"]').count() == 0
 
             # 3. Also tick "Community top-20 approx": top-K dot renders hollow/approx AND exact overlay membership is UNCHANGED
             page.locator("#approx-check").check()
@@ -3294,7 +3298,13 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
             pts_after_approx = page.locator("#pareto-svg .p-comm-frontier-line").get_attribute("points")
             assert len(pts_after_approx.strip().split()) == 2
 
-            # 4. By Hardware mode: dashed gold overlay also works cleanly
+            # 4. Community-only filter: top teacher reference label (.p-ref-top-lbl) stays visible and Verified frontier legend hides cleanly
+            page.goto(f"http://127.0.0.1:{port}/#model=qwen4&makers=CommMaker&comm_frontier=1", wait_until="networkidle", timeout=30000)
+            page.wait_for_timeout(250)
+            assert page.locator("#pareto-svg .p-ref-top-lbl").count() == 1
+            assert page.locator("#pareto-legend .leg-line").count() == 0
+
+            # 5. By Hardware mode: dashed gold overlay also works cleanly
             page.goto(f"http://127.0.0.1:{port}/#hardware=24gb&comm_frontier=1&approx=1", wait_until="networkidle", timeout=30000)
             page.wait_for_timeout(300)
             assert page.locator("#comm-frontier-check").is_checked()

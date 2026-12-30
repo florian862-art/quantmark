@@ -5275,6 +5275,7 @@ ac('trackPageview');
     #pareto-svg.is-panning { cursor: grabbing; touch-action: none; user-select: none; -webkit-user-select: none; }
     .pareto-legend { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
     .leg-item { display: inline-flex; align-items: center; gap: 6px; }
+    .leg-item[data-tip] { cursor: help; }
     .leg-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
     .leg-dot-approx { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: rgba(24, 20, 16, 0.32); border: 1.8px dashed #A39A8C; box-sizing: border-box; }
     .leg-line { width: 16px; height: 2px; background: var(--ember); display: inline-block; border-radius: 2px; }
@@ -10387,7 +10388,9 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       });
       /* A top-K run is a lower bound on KL, so its dot can sit above the exact frontier. Plot it only on request, or when it is pinned. */
       const isApprox = a => (a.scoring_mode || "exact_full_vocab") !== "exact_full_vocab";
-      const isCommExact = a => !isApprox(a) && a.is_primary_ranked === false;
+      /* Only full 10-domain exact full-vocab runs may enter exact Pareto frontiers (excludes top-K approx and partial fast_core slices). */
+      const isExactFull10 = a => !isApprox(a) && a.is_full_10_domain !== false;
+      const isCommExact = a => isExactFull10(a) && (a.is_primary_ranked === false || a.trust_tier === "community");
       const rows = plottable.filter(a => state.approx || !isApprox(a) || state.pinnedSlugs.has(a.slug));
       const nApprox = plottable.filter(isApprox).length;
       const nCommExact = plottable.filter(isCommExact).length;
@@ -10529,10 +10532,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         grid += `<text x="${padL + 8}" y="${padT + 13}" fill="#6F675C" font-size="${fs}" font-family="var(--font-display)">${esc(hintTxt)}</text>`;
       }
 
-      // Frontier line strictly across primary exact full-vocab runs (per model family in By Hardware mode)
-      const primPts = pts.filter(p => p.arm.is_primary_ranked !== false && !isApprox(p.arm));
-      // Exact-only combined pool (Verified + unverified Community exact full-vocab runs; never approximate top-K lower bounds)
-      const exactAllPts = pts.filter(p => !isApprox(p.arm));
+      // Frontier line strictly across primary exact 10-domain full-vocab runs (per model family in By Hardware mode)
+      const primPts = pts.filter(p => isExactFull10(p.arm) && p.arm.is_primary_ranked !== false && p.arm.trust_tier !== "community");
+      // Exact-only combined pool (Verified + unverified Community exact 10-domain full-vocab runs; never approximate top-K lower bounds or partial slices)
+      const exactAllPts = pts.filter(p => isExactFull10(p.arm));
       const pinSet = new Set(modelPinnedSlugs());
       const pinnedRaw = pts.filter(p => pinSet.has(p.arm.slug)).sort((a, b) => a.x - b.x || a.kl - b.kl);
       const hasPins = pinnedRaw.length > 0;
@@ -10548,9 +10551,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           byFam.get(fk).push({ ...p, q: p.qVal });
         });
         const famPaths = [];
+        const verifiedFamSlugs = new Map();
         for (const [fk, fpts] of byFam.entries()) {
           const fh = extractParetoHullJs(fpts);
           hull.push(...fh);
+          verifiedFamSlugs.set(fk, fh.map(p => p.arm.slug).join(","));
           if (fh.length > 1) {
             famPaths.push(`<polyline class="p-verified-frontier-line" data-verified-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(fh.map(p => p.arm.slug).join(","))}" fill="none" stroke="${modelColor(fk)}" stroke-width="2.0" stroke-opacity="${hasPins ? "0.28" : "0.70"}" pointer-events="none" points="${fh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
           }
@@ -10565,12 +10570,13 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           });
           const commPaths = [];
           for (const [fk, fpts] of byFamAll.entries()) {
-            if (!fpts.some(p => p.arm.is_primary_ranked === false)) continue;
+            if (!fpts.some(p => isCommExact(p.arm))) continue;
             const fh = extractParetoHullJs(fpts);
+            if (fh.length <= 1) continue;
+            const commSlugsStr = fh.map(p => p.arm.slug).join(",");
+            if (commSlugsStr === (verifiedFamSlugs.get(fk) || "")) continue;
             commHull.push(...fh);
-            if (fh.length > 1) {
-              commPaths.push(`<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(fh.map(p => p.arm.slug).join(","))}" fill="none" stroke="#F5C451" stroke-width="2.2" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.42" : "0.90"}" pointer-events="none" points="${fh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
-            }
+            commPaths.push(`<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(commSlugsStr)}" fill="none" stroke="#F5C451" stroke-width="2.2" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.42" : "0.90"}" pointer-events="none" points="${fh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
           }
           commHullPath = commPaths.join("");
         }
@@ -10580,10 +10586,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           ? `<polyline class="p-verified-frontier-line" data-verified-frontier="1" data-frontier-slugs="${esc(hull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#FF6B1A" stroke-width="2.2" stroke-opacity="${hasPins ? "0.35" : "0.78"}" pointer-events="none" points="${hull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`
           : "";
         if (state.commFrontier && nCommExact > 0) {
-          commHull = extractParetoHullJs(exactAllPts.map(p => ({ ...p, q: p.qVal })));
-          commHullPath = commHull.length > 1
-            ? `<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-frontier-slugs="${esc(commHull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#F5C451" stroke-width="2.4" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.45" : "0.92"}" pointer-events="none" points="${commHull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`
-            : "";
+          const ch = extractParetoHullJs(exactAllPts.map(p => ({ ...p, q: p.qVal })));
+          if (ch.length > 1) {
+            commHull = ch;
+            commHullPath = `<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-frontier-slugs="${esc(commHull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#F5C451" stroke-width="2.4" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.45" : "0.92"}" pointer-events="none" points="${commHull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`;
+          }
         }
       }
       const hullSet = new Set(hull.map(p => p.arm.slug));
@@ -10654,7 +10661,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const topLblY = Math.min(H - padB - 6, ly + (narrow ? 12 : 13));
         const topLblW = topRefLabel.length * (fs - 1) * 0.62 + 12;
         refLinesSvg += `<line class="p-ref-top-line" data-ref="top" x1="${padL}" y1="${ly.toFixed(1)}" x2="${W - padR}" y2="${ly.toFixed(1)}" stroke="#6EE7A0" stroke-width="1.6" stroke-dasharray="6,4" stroke-opacity="0.78" pointer-events="none"/>`;
-        if (!(!primPts.length && pts.length > 0)) {
+        if (!topkOnlyBanner) {
           refLinesSvg += `<rect x="${(topLblX - topLblW + 4).toFixed(1)}" y="${(topLblY - fs + 1).toFixed(1)}" width="${topLblW.toFixed(1)}" height="${(fs + 3).toFixed(1)}" rx="4" fill="rgba(16,14,12,0.82)" stroke="rgba(110,231,160,0.34)" stroke-width="0.8" pointer-events="none"/>`;
           refLinesSvg += `<text class="p-ref-top-lbl" x="${topLblX.toFixed(1)}" y="${topLblY.toFixed(1)}" text-anchor="end" fill="#6EE7A0" font-size="${fs - 1}" font-weight="600" font-family="var(--font-mono)" pointer-events="none">${esc(topRefLabel)}</text>`;
           placedBoxes.push({ x0: topLblX - topLblW, y0: topLblY - fs - 1, x1: topLblX + 4, y1: topLblY + 5 });
@@ -10823,7 +10830,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const cls = `p-dot${isApproxDot ? " p-dot-approx" : ""}${isCommFrontier ? " p-dot-comm-frontier" : ""}${isPinned ? " pinned" : (hasPins ? " dimmed" : "")}`;
         const tip = `${hwOn ? (p.arm.family_display + " · ") : ""}${p.arm.display_label} (${p.arm.provider})${isPinned ? " · pinned" : ""}${isFrontier ? " · frontier" : (isCommFrontier ? " · community+verified frontier" : "")}${isApproxDot ? " · top-20 approx" : ""} · ${fmtFid(p.fid)} · KL ${fmtNum(p.kl, 5)} · ${memSummary(p.arm)} / ${isNum(p.arm.bpw_for_plot) ? Number(p.arm.bpw_for_plot).toFixed(2) : "-"} bpw`;
         if (isApproxDot) {
-          return `<circle class="${cls}" data-slug="${esc(p.arm.slug)}" data-family="${esc(p.arm.family_key)}" data-approx="1" cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="${p.r}" fill="#181410" fill-opacity="${isPinned ? "0.45" : (hasPins ? "0.18" : "0.32")}" stroke="${isPinned ? "#FFF6E3" : col}" stroke-width="${isPinned ? 2.4 : 2.1}" stroke-dasharray="${isPinned ? "" : "2.5,1.8"}" stroke-opacity="${isPinned ? "1.0" : (hasPins ? "0.32" : "0.92")}" tabindex="0" role="button" aria-label="${esc(tip)}"></circle>`;
+          return `<circle class="${cls}" data-slug="${esc(p.arm.slug)}" data-family="${esc(p.arm.family_key)}" data-approx="1" cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="${p.r}" fill="#181410" fill-opacity="${isPinned ? "0.45" : (hasPins ? "0.18" : "0.32")}" stroke="${isPinned ? "#FFF6E3" : col}" stroke-width="${isPinned ? 2.4 : 2.1}" stroke-dasharray="2.5,1.8" stroke-opacity="${isPinned ? "1.0" : (hasPins ? "0.32" : "0.92")}" tabindex="0" role="button" aria-label="${esc(tip)}"></circle>`;
         }
         return `<circle class="${cls}" data-slug="${esc(p.arm.slug)}" data-family="${esc(p.arm.family_key)}"${isCommFrontier ? ' data-comm-frontier-dot="1"' : ""} cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="${p.r}" fill="${col}" fill-opacity="${isPinned ? "1.0" : (hasPins ? "0.28" : ((isFrontier || isCommFrontier) ? "0.98" : "0.82"))}" stroke="${isPinned ? "#FFF6E3" : (isFrontier ? "#FFF6E3" : (isCommFrontier ? "#F5C451" : "#181410"))}" stroke-width="${isPinned ? 2.2 : (isFrontier ? 1.8 : (isCommFrontier ? 1.9 : 1.5))}" tabindex="0" role="button" aria-label="${esc(tip)}"></circle>`;
       }).join("");
@@ -10924,11 +10931,12 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
 
       const hwFamsPlotted = hwOn ? Array.from(new Set(rows.map(a => a.family_key))) : [];
       const topLeg = `<span class="leg-item"><span class="leg-ref-top"></span>${esc(topRef.label)} (${state.yMetric === "kl" ? "KL=0" : "100%"})</span>`;
+      const commMatchesVerified = !hwOn && commHull.length > 0 && !commHull.some(p => !hullSet.has(p.arm.slug));
       const commFrontierLeg = (state.commFrontier && commHullPath)
-        ? `<span class="leg-item" data-tip="comm_frontier" data-leg-comm-frontier="1"><span class="leg-comm-line"></span>Verified + Community exact frontier</span>`
+        ? `<span class="leg-item" data-tip="comm_frontier" data-leg-comm-frontier="1" tabindex="0"><span class="leg-comm-line"></span>Verified + Community exact frontier${commMatchesVerified ? " (matches Verified)" : ""}</span>`
         : "";
       const approxDotLeg = placedPts.some(p => p.isApprox)
-        ? `<span class="leg-item" data-tip="approx_dots" data-leg-approx="1"><span class="leg-dot-approx"></span>Top-20 approx (lower bound)</span>`
+        ? `<span class="leg-item" data-tip="approx_dots" data-leg-approx="1" tabindex="0"><span class="leg-dot-approx"></span>Top-20 approx (lower bound)</span>`
         : "";
       if (hwOn) {
         const hwCapLeg = hwCapX !== null
@@ -10961,7 +10969,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           ? visibleBandTiers.slice(0, 6).map(b => `<span class="leg-item" data-leg-band="${esc(b.tier.slug)}" title="${esc(b.tier.label)} (&le; ${b.cutX.toFixed(1)} GiB weights for 128K ctx)"><span class="leg-band" style="--tc:${b.tier.color}"></span>${esc(b.tier.shortLabel)} (&le;${b.cutX.toFixed(0)}G)</span>`).join("")
           : "";
         leg.innerHTML = makerLeg
-          + `<span class="leg-item"><span class="leg-line"></span>${commFrontierLeg ? "Verified frontier" : "Frontier"}</span>`
+          + (hullPath ? `<span class="leg-item"><span class="leg-line"></span>${commFrontierLeg ? "Verified frontier" : "Frontier"}</span>` : "")
           + commFrontierLeg
           + approxDotLeg
           + topLeg

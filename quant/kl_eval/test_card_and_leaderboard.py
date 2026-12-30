@@ -2289,6 +2289,21 @@ def test_ws1_recipes_disclosures_favicon_and_provider_normalization(tmp_path: Pa
     assert bl.infer_provider("ds41-sage-rexl3", "exl3", explicit="SAGE REXL3") == "vcruz305"
     assert bl.infer_provider("ds41-sage-rexl3", "exl3") == "vcruz305"
     assert bl.infer_provider("qwen4-maya-fitq", "fitq") == "peasantsmith"
+    assert bl.infer_provider("qwen4-mlx-q9s", "mlx", explicit="inferencerlabs", hf_repo="inferencerlabs/Qwen4-35B-A3B-MLX-Q9s") == "InferencerLabs"
+    assert bl.infer_provider("qwen4-mlx-q9s", "mlx", explicit="", hf_repo="inferencerlabs/Qwen4-35B-A3B-MLX-Q9s") == "InferencerLabs"
+    assert bl.infer_provider("glm53-nvidia-nvfp4", "nvfp4", explicit="nvidia", hf_repo="nvidia/GLM-5.3-Flash-NVFP4") == "NVIDIA"
+
+    # P3: Fail closed on case-only provider display collisions
+    collision_errs = bl.validate_leaderboard_invariants(
+        {
+            "arms": [
+                {"slug": "a1", "family_key": "qwen4", "provider": "AcmeQuant", "gpu_vram_gib": 10.0, "ram_offload_gib": 0.0, "total_footprint_gib": 10.0},
+                {"slug": "a2", "family_key": "qwen4", "provider": "acmequant", "gpu_vram_gib": 10.0, "ram_offload_gib": 0.0, "total_footprint_gib": 10.0},
+            ]
+        },
+        require_pinned_shas=False,
+    )
+    assert any("Case-colliding provider display names" in e and "acmequant" in e for e in collision_errs)
 
     # 4. P1-2/3/4/10: activation_quant, is_qat, dequant_ref_only HTML chips, ds41 FP8/FP4 default precision
     res = tmp_path / "ws1_res"

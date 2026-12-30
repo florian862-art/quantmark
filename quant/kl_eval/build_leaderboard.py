@@ -716,6 +716,10 @@ def _normalize_provider(prov: str, fmt: str = "") -> str:
         return "AtomicChat"
     if low == "sage rexl3":
         return "vcruz305"
+    if low == "inferencerlabs":
+        return "InferencerLabs"
+    if low == "nvidia":
+        return "NVIDIA"
     return p
 
 
@@ -13170,6 +13174,21 @@ def validate_leaderboard_invariants(
     if not arms:
         errs.append("Leaderboard payload contains 0 active arms")
         return errs
+
+    # P3: Fail closed on case-only provider display collisions (e.g. 'NVIDIA' vs 'nvidia')
+    prov_by_low: dict[str, set[str]] = {}
+    for a in arms:
+        if not isinstance(a, dict):
+            continue
+        p = str(a.get("provider") or "").strip()
+        if p:
+            prov_by_low.setdefault(p.lower(), set()).add(p)
+    for low_p, variants in sorted(prov_by_low.items()):
+        if len(variants) > 1:
+            errs.append(
+                f"Case-colliding provider display names for {low_p!r}: {sorted(variants)} "
+                f"(canonicalize in _normalize_provider)"
+            )
     by_fam: dict[str, list[dict[str, Any]]] = {}
     for a in arms:
         if not isinstance(a, dict):

@@ -27,7 +27,7 @@ from safetensors import safe_open
 
 from ..inspect_quant import local_files, one_variant, select_safetensors, st_report
 from .base import EVAL_BACKEND_DEQUANT_REF, AdapterSpec, QuantAdapter
-from .mlx_tcq import tcq_weight
+from .mlx_tcq import CODEBOOKS, DEFAULT_CODEBOOK, tcq_weight
 from .utq_adapter import _check_safe_rel_path, _selected_shards_and_index, _variant_config_dirs
 
 MLX_AFFINE_BITS: frozenset[int] = frozenset({2, 3, 4, 5, 6, 8})
@@ -177,6 +177,14 @@ def mlx_trellis_config(ckpt_dir: Path) -> dict[str, int]:
     return out
 
 
+def mlx_trellis_codebook(ckpt_dir: Path) -> str:
+    """TCQ codebook from config.json ``"trellis_codebook"``; checkpoints without the key use PAIR1."""
+    book = _config(ckpt_dir).get("trellis_codebook", DEFAULT_CODEBOOK)
+    if not isinstance(book, str) or book not in CODEBOOKS:
+        raise ValueError(f'config.json "trellis_codebook" {book!r} is not supported; known: {sorted(CODEBOOKS)}')
+    return book
+
+
 def _has_mlx_tensors(keys: set[str]) -> bool:
     """MLX affine layout: some ``X.weight`` with a sibling ``X.scales``, and no AWQ/GPTQ-style packed tensors."""
     if any(k.endswith(_FOREIGN_QUANT_SUFFIXES) for k in keys):
@@ -205,7 +213,8 @@ class MLXAdapter(QuantAdapter):
 
     TCQ matrices are stored padded to the next multiple of 128; ``tcq_shapes`` (``{"<module>.weight": (out, in)}``)
     crops them, otherwise the padded shape is returned (dimensions that are already multiples of 128 need
-    nothing). The size report counts the cropped shape as parameters, so padding raises the bpw."""
+    nothing). Stacked MoE experts have a leading expert axis on all three tensors and give ``[E, out, in]``.
+    The size report counts the cropped shape as parameters, so padding raises the bpw."""
 
     format_name = "mlx"
 
@@ -229,6 +238,7 @@ class MLXAdapter(QuantAdapter):
         if not self._q:
             raise ValueError("config.json has no MLX quantization block (bits + group_size, no quant_method)")
         self._trellis = mlx_trellis_config(cfg_dir)
+        self._codebook = mlx_trellis_codebook(cfg_dir) if self._trellis else DEFAULT_CODEBOOK
         self._tcq_shapes = {k: tuple(int(d) for d in v) for k, v in (tcq_shapes or {}).items()}
         self._dequant_fn = dequant_fn
         raw, owners = select_safetensors(files, variant)
@@ -283,7 +293,12 @@ class MLXAdapter(QuantAdapter):
             raise ValueError(f"tcq_shapes names tensors that are not TCQ modules: {bad[:3]}")
         for k, shape in self._tcq_shapes.items():
             parts = self._logical[k]["parts"]
-            padded = tuple(math.prod(raw[parts[role]]["shape"]) for role in ("svh", "suh"))
+            stored = [raw[parts[role]]["shape"] for role in ("svh", "suh")]
+            if len(raw[parts["trellis"]]["shape"]) == 5:  # stacked experts: [E, out, in]
+                if len(shape) != 3 or any(s[0] != shape[0] for s in stored):
+                    raise ValueError(f"tcq_shapes[{k!r}] = {shape} is not (experts, out, in) of the stacked tensor")
+                shape, stored = shape[1:], [s[1:] for s in stored]
+            padded = tuple(math.prod(s) for s in stored)
             if len(shape) != 2 or not all(0 < d <= p < d + 128 for d, p in zip(shape, padded)):
                 raise ValueError(f"tcq_shapes[{k!r}] = {shape} does not pad to {padded}: need (out, in) with at most "
                                  "127 padded rows / columns; a larger shape exceeds the stored weight")
@@ -339,10 +354,20 @@ class MLXAdapter(QuantAdapter):
             raise KeyError(f"Tensor {name!r} not found in MLX checkpoint")
         e = self._logical[name]
         if e["kind"] == "plain":
-            return self._read_raw(e["key"]).to(device=device, dtype=dtype)
+            t = self._read_raw(e["key"])  # integer tables (Qwen4 n-gram hash constants) keep their exact values
+            return t.to(device=device, dtype=dtype if t.is_floating_point() else t.dtype)
         if e["kind"] == "tcq":
             p = {role: self._read_raw(k, packed=(role == "trellis")) for role, k in e["parts"].items()}
-            return tcq_weight(p["trellis"], p["suh"], p["svh"], n=e["n"], shape=self._tcq_shapes.get(name),
+            shape = self._tcq_shapes.get(name)
+            if p["trellis"].ndim == 5:  # stacked experts, one coded matrix each
+                n_exp = p["trellis"].shape[0]
+                if not n_exp == p["suh"].shape[0] == p["svh"].shape[0]:
+                    raise ValueError(f"TCQ experts of {name!r} disagree: trellis {n_exp}, .suh {p['suh'].shape[0]}, "
+                                     f".svh {p['svh'].shape[0]}")
+                return torch.stack([
+                    tcq_weight(p["trellis"][x], p["suh"][x], p["svh"][x], n=e["n"], codebook=self._codebook,
+                               shape=shape and shape[1:], device=device, dtype=dtype) for x in range(n_exp)])
+            return tcq_weight(p["trellis"], p["suh"], p["svh"], n=e["n"], codebook=self._codebook, shape=shape,
                               device=device, dtype=dtype)
         parts = {role: self._read_raw(k, packed=(role == "weight")) for role, k in e["parts"].items()}
         if e["kind"] == "custom":

@@ -431,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--backend", choices=("auto", "hf", "gguf", "exl3", "utq", "mlx"), default="auto")
     ap.add_argument("--local-path", type=Path, default=None, help="Optional local quant path")
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--mlx-qwen4-norms", choices=vs.MLX_QWEN4_NORM_LAYOUTS, default=None,
+                    help="Norm layout of a Qwen4 MLX folder, for submissions that do not state it (mlx_qwen4_norms)")
     ap.add_argument("--n-gpu-layers", type=int, default=-1)
     ap.add_argument("--hardware", default="gb10-spark")
     ap.add_argument("--check-hf", action="store_true", help="Verify HF repo returns HTTP 200 live")
@@ -472,6 +474,10 @@ def main(argv: list[str] | None = None) -> int:
     backend = args.backend
     if backend == "auto":
         backend = fmt_sub if fmt_sub in ("gguf", "exl3", "utq", "mlx") else "hf"
+    qwen4_norms = payload.get("mlx_qwen4_norms", args.mlx_qwen4_norms)
+    if args.mlx_qwen4_norms and (backend != "mlx" or qwen4_norms != args.mlx_qwen4_norms):
+        ap.error(f"--mlx-qwen4-norms {args.mlx_qwen4_norms} does not fit this submission "
+                 f"(backend {backend}, mlx_qwen4_norms {qwen4_norms!r})")
 
     hf_repo = str(payload["hf_repo"])
     commit_sha = str(payload["commit_sha"])
@@ -498,7 +504,8 @@ def main(argv: list[str] | None = None) -> int:
         art = er.resolve_local_or_hf_quant_artifact(
             quant=hf_repo, fmt="mlx", commit_sha=commit_sha, quant_file=quant_file, local_path=args.local_path
         )
-        row_fn, close_fn = er.make_mlx_row_logit_fn(art, variant=quant_file or None, device=args.device)
+        row_fn, close_fn = er.make_mlx_row_logit_fn(art, variant=quant_file or None, device=args.device,
+                                                    qwen4_norms=qwen4_norms)
     else:
         art = er.resolve_local_or_hf_quant_artifact(
             quant=hf_repo, fmt="exl3", commit_sha=commit_sha, quant_file=quant_file, local_path=args.local_path

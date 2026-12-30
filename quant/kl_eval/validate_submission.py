@@ -41,6 +41,8 @@ SCHEMA_VERSIONS = (SCHEMA_VERSION, SCHEMA_VERSION_V11)
 LOGIT_HASH_SPEC = "argmax_i32_top1lp_q100_v1"
 ROW_RECEIPT_KEYS = {"row_id", "domain", "slice", "scored_tokens", "row_kl", "row_top1_pct", "row_logit_hash"}
 RECEIPT_FIELDS = ("logit_hash_spec", "row_receipts_sha256", "row_receipts")
+# How an MLX folder stores Qwen4 RMSNorm weights: w (mlx-vlm) or 1 + w (mlx-lm). The folder itself does not say.
+MLX_QWEN4_NORM_LAYOUTS = ("w", "1+w")
 VALID_FORMATS = {"gguf", "exl3", "nvfp4", "int4", "int8", "fp8", "fp8-fp4", "fp8-mxfp4", "bf16", "awq", "mlx", "exlr8", "exlr8-v2", "fitq", "fitq2", "fitqp", "ftq", "lamq", "utq", "htr", "rad", "mxfp4", "stq"}
 # First exact full_standard packs (2026-12-23) for models that scale their output. Muse had no output
 # scaling, and the runner of that time capped Gemma student logits twice. Scores made with them are wrong.
@@ -277,10 +279,14 @@ def validate_submission_dict(
         "disk_size_gib", "routed_bpw", "macro_all_kl", "by_domain", "fidelity_pct",
         "gpu_vram_gib", "ram_offload_gib", "offload_note",
         "mtp_excluded_gib", "visual_excluded_gib", "container_overhead_gib",
-        "topk_coverage_rate", "topk_mass_coverage", *RECEIPT_FIELDS,
+        "topk_coverage_rate", "topk_mass_coverage", "mlx_qwen4_norms", *RECEIPT_FIELDS,
     }
     if data.keys() - allowed or any(not isinstance(data[k], str) for k in opt_str & data.keys()):
         errs.append(f"{where}: unsupported submission fields or types")
+    if "mlx_qwen4_norms" in data and data["mlx_qwen4_norms"] not in MLX_QWEN4_NORM_LAYOUTS:
+        errs.append(f"{where}: mlx_qwen4_norms must be one of {MLX_QWEN4_NORM_LAYOUTS}")
+    if "mlx_qwen4_norms" in data and data.get("format") != "mlx":
+        errs.append(f"{where}: mlx_qwen4_norms is only for format mlx")
     offload_note = data.get("offload_note")
     if offload_note is not None and (not isinstance(offload_note, str) or len(offload_note.strip()) > 80):
         errs.append(f"{where}: offload_note must be a string up to 80 characters")

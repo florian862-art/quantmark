@@ -3335,3 +3335,62 @@ def test_community_frontier_overlay_toggle_contract_and_playwright(tmp_path: Pat
         srv.shutdown()
 
 
+def test_unverified_exact_shared_ui_and_fitq2_recipe_fixes(tmp_path: Path) -> None:
+    """Shared PR #126/#136 maintainer fixes: explainer, non-Qwen4/Muse FITQ2 recipes, repro_cmd, JS rankGroup, drawer aux disclosure."""
+    # 1. FITQ 2.0 serving recipes: non-Qwen4/Muse families must never fall through to Qwen4 CuteAFD / FP8 PLE claims
+    rec_hy = bl._build_serving_recipes({"family_key": "hy41f", "format": "fitq2", "provider": "wrldsuksgo2mars", "hf_repo": "wrldsuksgo2mars/Hy4.1-flash-FITQ2-4bpw"})
+    assert len(rec_hy) == 1
+    assert rec_hy[0]["id"] == "hy41f-fitq2-card"
+    assert rec_hy[0]["engine"] == "HuggingFace Card"
+    assert "cuteafd.json" not in rec_hy[0]["summary"].lower()
+    assert "ple offload" not in rec_hy[0]["summary"].lower()
+
+    rec_mf = bl._build_serving_recipes({"family_key": "mistral5-flash", "format": "fitq2", "provider": "wrldsuksgo2mars", "hf_repo": "wrldsuksgo2mars/NemoChonk-Flash-FITQ2"})
+    assert len(rec_mf) == 1 and rec_mf[0]["id"] == "mistral5-flash-fitq2-card"
+    assert rec_mf[0]["engine"] == "HuggingFace Card"
+
+    rec_q4 = bl._build_serving_recipes({"family_key": "qwen4", "format": "fitq2", "provider": "wrldsuksgo2mars", "hf_repo": "wrldsuksgo2mars/Qwen4-35B-A3B-FITQ2-4bpw"})
+    assert any(r["id"] == "qwen4-cuteafd-fitq2-card" for r in rec_q4)
+    rec_m = bl._build_serving_recipes({"family_key": "muse-glimmer-30b", "format": "fitq2", "provider": "wrldsuksgo2mars", "hf_repo": "wrldsuksgo2mars/Muse-Glimmer-1.5-30B-FITQ2-K6"})
+    assert any(r["id"] == "muse-glimmer-30b-cuteafd-fitq2-card" for r in rec_m)
+
+    # 2. _build_repro_cmd for full_standard: mlx/utq native loaders, hf for standard HF quants, empty for fitq2
+    cmd_fitq2 = bl._build_repro_cmd("org/Base", "author/Base-FITQ2", "fitq2", "", slice_name="full_standard", family_key="hy41f", provider="author")
+    assert cmd_fitq2 == ""
+    cmd_mlx = bl._build_repro_cmd("org/Base", "author/Base-MLX", "mlx", "", slice_name="full_standard", family_key="qwen4", provider="author")
+    assert "--format mlx" in cmd_mlx and "--quant-format" not in cmd_mlx
+    cmd_utq = bl._build_repro_cmd("org/Base", "author/Base-UTQ", "utq", "", slice_name="full_standard", family_key="qwen4", provider="author")
+    assert "--format utq" in cmd_utq and "--quant-format" not in cmd_utq
+    cmd_int4 = bl._build_repro_cmd("org/Base", "author/Base-GPTQ", "int4", "", slice_name="full_standard", family_key="qwen4", provider="author")
+    assert "--format hf --quant-format int4" in cmd_int4
+
+    # 3. Rendered index.html carries JS rankGroup parity, BF16+MXFP4 badge, drawer aux weights, and full_standard repro heading
+    res_dir = tmp_path / "res"
+    _write_arm(res_dir, "qwen4-exlr8-k4", family="qwen4", fmt="exlr8", macro_kl=0.04, effective_bpw=4.1, disk_size_gib=22.0, v1_fields=True)
+    out_dir = tmp_path / "site"
+    bl.build_leaderboard(res_dir, out_dir, public=True, skip_cards=True, assets_src=tmp_path / "none")
+    idx_html = (out_dir / "index.html").read_text(encoding="utf-8")
+    assert "if (arm.is_full_10_domain === false || arm.is_primary_ranked === false) return 2;" in idx_html
+    assert 'u === "BF16+MXFP4"' in idx_html
+    assert "Excluded On-Disk Weights" in idx_html
+    assert "Exact full_standard Public Teacher-Pack Scoring Command" in idx_html
+    assert "arm.container_overhead_gib" in idx_html
+
+    # 4. Community-only full_standard family (suite_complete=False) must NOT claim full_release (~418K + ~737K long_32k)
+    sub_src = Path(__file__).resolve().parents[2] / "submissions" / "qwen4" / "palmfuture" / "gptq-int4.json"
+    assert sub_src.exists()
+    sub_dir = tmp_path / "subs"
+    sub_p = sub_dir / "qwen4" / "palmfuture" / "gptq-int4.json"
+    sub_p.parent.mkdir(parents=True, exist_ok=True)
+    sub_p.write_text(sub_src.read_text(encoding="utf-8"), encoding="utf-8")
+    empty_res = tmp_path / "empty_res"
+    empty_res.mkdir()
+    pay_comm = bl.build_leaderboard(empty_res, tmp_path / "site_comm", submissions_dir=sub_dir, public=True, skip_cards=True, assets_src=tmp_path / "none")
+    mod_q4 = next(m for m in pay_comm["models"] if m["key"] == "qwen4")
+    assert "public full_standard (" in mod_q4["explainer"]
+    assert "independent verification pending" in mod_q4["explainer"]
+    assert "full_release" not in mod_q4["explainer"]
+    assert "737K separate long_32k" not in mod_q4["explainer"]
+
+
+

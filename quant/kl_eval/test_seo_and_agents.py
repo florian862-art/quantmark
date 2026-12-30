@@ -1313,3 +1313,76 @@ def test_muse_glimmer_30b_aliases_and_int4_format() -> None:
     assert saa._normalize_format_query("int4") == "int4"
     assert saa._normalize_format_query("INT4") == "int4"
     assert saa._canonical_format({"format": "int4", "format_label": "INT4"}) == "int4"
+
+
+def test_unverified_community_exact_only_family_seo_and_llms_disclosure(tmp_path: Path) -> None:
+    """Families with 0 verified arms + >=1 unverified community exact arm must never claim 'verified' in SEO or llms.txt."""
+    payload = _synthetic_payload_with_quarantine()
+    payload["models"].append(
+        {
+            "key": "comm-only-fam",
+            "display_name": "CommOnly-70B",
+            "short_name": "CommOnly-70B",
+            "teacher_repo": "org/CommOnly-70B",
+            "teacher_precision": "Native BF16",
+            "explainer": "Scored token-for-token against Native BF16 org/CommOnly-70B teacher logits across public full_standard (206,411 scored tokens across 210 public 10-domain rows; independent verification pending).",
+            "arms_count": 1,
+            "suite_complete": False,
+        }
+    )
+    payload["arms"].append(
+        {
+            "slug": "comm-only-fam-gguf-q4",
+            "arm": "CommOnly GGUF Q4",
+            "display_label": "Author GGUF Q4",
+            "provider": "author",
+            "family_key": "comm-only-fam",
+            "family_short": "CommOnly-70B",
+            "family_display": "CommOnly-70B",
+            "format": "gguf",
+            "format_label": "GGUF",
+            "scoring_mode": "exact_full_vocab",
+            "trust_tier": "community",
+            "is_full_10_domain": True,
+            "is_primary_ranked": False,
+            "suite_complete": False,
+            "has_full": True,
+            "has_fast": False,
+            "disk_size_gib": 42.0,
+            "gpu_vram_gib": 38.0,
+            "ram_offload_gib": 0.0,
+            "total_footprint_gib": 38.0,
+            "effective_bpw": 3.5,
+            "hf_repo": "author/CommOnly-70B-GGUF",
+            "revision": "a" * 40,
+            "is_pinned": True,
+            "hf_direct_url": "https://huggingface.co/author/CommOnly-70B-GGUF",
+            "full": {
+                "macro_all_kl": 0.025,
+                "fidelity_pct": 97.53,
+                "benchmax_status": "COMMUNITY",
+                "is_pareto_vram": False,
+                "is_pareto_total": False,
+                "use_case_pills": {},
+            },
+        }
+    )
+
+    saa.generate_seo_and_agent_artifacts(payload, tmp_path, public=True)
+    html = (tmp_path / "models" / "comm-only-fam" / "index.html").read_text(encoding="utf-8")
+    llms = (tmp_path / "llms.txt").read_text(encoding="utf-8")
+
+    # Never falsely claim verified exact on an unverified-only family
+    assert "All 1 active arms are verified exact full-vocabulary KL evaluations" not in html
+    assert "Compare 1 verified CommOnly-70B quantizations" not in html
+    assert "community (unverified) exact full-vocabulary KL quantizations" in html
+    assert "All 1 active arms are community exact full-vocabulary KL submissions" in html
+    assert '<span class="badge comm">Community</span>' in html
+    # Tier table row itself must carry the Community badge
+    tier_tbl_m = re.search(r"<tbody[^>]*>(.*?)</tbody>", html, flags=re.DOTALL)
+    assert tier_tbl_m is not None
+    assert '<span class="badge comm">Community</span>' in tier_tbl_m.group(1)
+
+    # llms.txt must disclose [Community / Unverified] on the pick
+    assert "Author GGUF Q4 [Community / Unverified]" in llms
+    assert "`comm-only-fam-gguf-q4` [Community / Unverified]" in llms

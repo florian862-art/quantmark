@@ -758,8 +758,13 @@ def build_llms_txt(
     for fk, m in models.items():
         top = (m.get("best_by_vram_tier") or {}).get("unbounded")
         base_tag = " [Official Base]" if (top and top.get("is_official_base") is True) else ""
+        comm_tag = (
+            " [Community / Unverified]"
+            if (top and not base_tag and str(top.get("trust_tier") or "verified").lower() != "verified")
+            else ""
+        )
         top_str = (
-            f"{top['display_label']}{base_tag} ({_fmt_fid(top.get('fidelity_pct'))}, {_fmt_gib(top.get('gpu_vram_gib'))} VRAM)"
+            f"{top['display_label']}{base_tag}{comm_tag} ({_fmt_fid(top.get('fidelity_pct'))}, {_fmt_gib(top.get('gpu_vram_gib'))} VRAM)"
             if top
             else "none"
         )
@@ -786,8 +791,13 @@ def build_llms_txt(
             tier_lbl = "Unbounded" if tname == "unbounded" else f"<={tname.upper()}"
             bpw = f"{pick['effective_bpw']:.2f}" if pick.get("effective_bpw") is not None else "-"
             p_base = " [Base]" if pick.get("is_official_base") is True else ""
+            p_comm = (
+                " [Community / Unverified]"
+                if (not p_base and str(pick.get("trust_tier") or "verified").lower() != "verified")
+                else ""
+            )
             lines.append(
-                f"| {tier_lbl} | {pick['display_label']}{p_base} (`{pick['slug']}`) | {pick['format'].upper()} | "
+                f"| {tier_lbl} | {pick['display_label']}{p_base}{p_comm} (`{pick['slug']}`) | {pick['format'].upper()} | "
                 f"{_fmt_fid(pick.get('fidelity_pct'))} | {_fmt_kl(pick.get('macro_all_kl'))} | "
                 f"{_fmt_gib(pick.get('gpu_vram_gib'))} | {_fmt_gib(pick.get('total_footprint_gib'))} | "
                 f"{bpw} | {pick.get('hf_repo') or '-'} |"
@@ -799,7 +809,9 @@ def build_llms_txt(
         t_sig = [(k, p["slug"]) for k, p in t_rows]
         if t_rows and t_sig != v_sig:
             t_parts = [
-                f"{'Unbounded' if k == 'unbounded' else '<=' + k.upper()}: `{p['slug']}` ({_fmt_fid(p.get('fidelity_pct'))}, {_fmt_gib(p.get('total_footprint_gib'))} total)"
+                f"{'Unbounded' if k == 'unbounded' else '<=' + k.upper()}: `{p['slug']}`"
+                f"{' [Community / Unverified]' if (p.get('is_official_base') is not True and str(p.get('trust_tier') or 'verified').lower() != 'verified') else ''} "
+                f"({_fmt_fid(p.get('fidelity_pct'))}, {_fmt_gib(p.get('total_footprint_gib'))} total)"
                 for k, p in t_rows
             ]
             lines.append("")
@@ -808,7 +820,9 @@ def build_llms_txt(
         bf = m.get("best_by_format") or {}
         if bf:
             f_parts = [
-                f"{fmt.upper()}: `{p['slug']}` ({_fmt_fid(p.get('fidelity_pct'))}, {_fmt_gib(p.get('gpu_vram_gib'))})"
+                f"{fmt.upper()}: `{p['slug']}`"
+                f"{' [Community / Unverified]' if (p.get('is_official_base') is not True and str(p.get('trust_tier') or 'verified').lower() != 'verified') else ''} "
+                f"({_fmt_fid(p.get('fidelity_pct'))}, {_fmt_gib(p.get('gpu_vram_gib'))})"
                 for fmt, p in bf.items()
             ]
             lines.append("")
@@ -1138,6 +1152,13 @@ def build_model_page_html(
     n_exact = sum(
         1 for a in arms if str(a.get("scoring_mode") or "exact_full_vocab").strip().lower() == "exact_full_vocab"
     )
+    n_verified_exact = sum(
+        1
+        for a in arms
+        if str(a.get("scoring_mode") or "exact_full_vocab").strip().lower() == "exact_full_vocab"
+        and str(a.get("trust_tier") or "verified").strip().lower() == "verified"
+    )
+    n_comm_exact = n_exact - n_verified_exact
     n_topk = len(arms) - n_exact
 
     # Pick each model's smallest non-null finite VRAM tier cap for the example CLI snippet
@@ -1154,18 +1175,28 @@ def build_model_page_html(
         cli_cmd = f"quantmark best --model {fk} --json"
 
     title = f"Best {display} Quants (KL Benchmark) | QuantMark"
-    if n_topk > 0 and n_exact > 0:
+    if n_verified_exact > 0 and n_comm_exact == 0 and n_topk == 0:
         desc_bits = [
-            f"Compare {len(arms)} {display} quantizations ({n_exact} verified exact full-vocabulary KL "
-            f"+ {n_topk} community top-K lower-bound submissions) against {teacher_repo or display}."
+            f"Compare {len(arms)} verified {display} quantizations on exact full-vocabulary KL divergence against {teacher_repo or display}."
         ]
-    elif n_topk > 0:
+    elif n_verified_exact == 0 and n_comm_exact == 0 and n_topk > 0:
         desc_bits = [
             f"Compare {n_topk} {display} community top-K lower-bound quantizations against {teacher_repo or display}."
         ]
-    else:
+    elif n_verified_exact == 0 and n_comm_exact > 0 and n_topk == 0:
         desc_bits = [
-            f"Compare {len(arms)} verified {display} quantizations on exact full-vocabulary KL divergence against {teacher_repo or display}."
+            f"Compare {n_comm_exact} {display} community (unverified) exact full-vocabulary KL quantizations against {teacher_repo or display}."
+        ]
+    else:
+        comp_parts: list[str] = []
+        if n_verified_exact > 0:
+            comp_parts.append(f"{n_verified_exact} verified exact full-vocabulary KL")
+        if n_comm_exact > 0:
+            comp_parts.append(f"{n_comm_exact} community exact")
+        if n_topk > 0:
+            comp_parts.append(f"{n_topk} community top-K lower-bound")
+        desc_bits = [
+            f"Compare {len(arms)} {display} quantizations ({' + '.join(comp_parts)} submissions) against {teacher_repo or display}."
         ]
     if top_pick:
         top_is_topk = str(top_pick.get("scoring_mode") or "exact_full_vocab").strip().lower() != "exact_full_vocab"
@@ -1254,7 +1285,13 @@ def build_model_page_html(
         for tname, p in rows:
             tlbl = "Unbounded" if tname == "unbounded" else f"&lt;={tname.upper()}"
             p_is_topk = str(p.get("scoring_mode") or "exact_full_vocab").strip().lower() != "exact_full_vocab"
-            p_comm_badge = ' <span class="badge comm">Community Top-K LB</span>' if p_is_topk else ""
+            p_is_unverified = str(p.get("trust_tier") or "verified").strip().lower() != "verified"
+            if p_is_topk:
+                p_comm_badge = ' <span class="badge comm">Community Top-K LB</span>'
+            elif p_is_unverified:
+                p_comm_badge = ' <span class="badge comm">Community</span>'
+            else:
+                p_comm_badge = ""
             p_kl_str = f"&gt;={_fmt_kl(p.get('macro_all_kl'))} (LB)" if p_is_topk else _fmt_kl(p.get("macro_all_kl"))
             hf_link = (
                 f'<a href="{_esc(p["hf_direct_url"])}" target="_blank" rel="noopener noreferrer">HF &#8599;</a>'
@@ -1364,30 +1401,65 @@ def build_model_page_html(
         )
 
     lede_text = explainer or description
-    if explainer and n_topk > 0:
-        lede_text = (
-            f"{explainer} Includes {n_exact} verified exact full-vocabulary KL arms and "
-            f"{n_topk} community top-K lower-bound submissions (ranked separately below verified exact arms)."
+    if explainer and (n_topk > 0 or n_comm_exact > 0):
+        lede_parts: list[str] = []
+        if n_verified_exact > 0:
+            lede_parts.append(f"{n_verified_exact} verified exact full-vocabulary KL arms")
+        if n_comm_exact > 0:
+            lede_parts.append(f"{n_comm_exact} community (unverified) exact full-vocabulary KL submissions")
+        if n_topk > 0:
+            lede_parts.append(f"{n_topk} community top-K lower-bound submissions")
+        lede_note = (
+            " (community submissions are ranked separately below verified exact arms)."
+            if n_verified_exact > 0
+            else " (community submissions awaiting independent verification)."
         )
-    active_sub = (
-        f"{n_exact} exact · {n_topk} top-K LB · {', '.join(formats)}"
-        if n_topk > 0
-        else (", ".join(formats) or "-")
-    )
-    vram_tiers_sub = (
-        "Highest teacher fidelity fitting each GPU VRAM cap. Verified exact full-vocabulary KL picks always "
-        "outrank community top-K lower bounds; quarantined arms are excluded."
-        if n_topk > 0
-        else "Highest teacher fidelity (lowest exact full-vocabulary Macro KL) fitting each GPU VRAM cap. Quarantined arms are excluded."
-    )
-    all_arms_sub = (
-        f"Includes {n_exact} verified exact full-vocabulary KL arms ranked first, followed by {n_topk} "
-        "community top-K lower-bound submissions (ranked separately; top-K lower bounds are not directly "
-        "comparable to exact full-vocabulary KL)."
-        if n_topk > 0
-        else f"All {len(arms)} active arms are verified exact full-vocabulary KL evaluations "
-        "(lower Macro KL is closer to the unmodified native teacher)."
-    )
+        lede_text = f"{explainer} Includes {', '.join(lede_parts)}{lede_note}"
+    active_parts: list[str] = []
+    if n_verified_exact > 0 and (n_comm_exact > 0 or n_topk > 0):
+        active_parts.append(f"{n_verified_exact} verified")
+    if n_comm_exact > 0:
+        active_parts.append(f"{n_comm_exact} community exact")
+    if n_topk > 0:
+        active_parts.append(f"{n_topk} top-K LB")
+    if formats:
+        active_parts.append(", ".join(formats))
+    active_sub = " · ".join(active_parts) if active_parts else "-"
+    if n_verified_exact == 0:
+        vram_tiers_sub = (
+            "Highest reported teacher fidelity fitting each GPU VRAM cap across community submissions "
+            "(independent verification pending). Quarantined arms are excluded."
+        )
+    elif n_topk > 0 or n_comm_exact > 0:
+        vram_tiers_sub = (
+            "Highest teacher fidelity fitting each GPU VRAM cap. Verified exact full-vocabulary KL picks always "
+            "outrank unverified community submissions; quarantined arms are excluded."
+        )
+    else:
+        vram_tiers_sub = (
+            "Highest teacher fidelity (lowest exact full-vocabulary Macro KL) fitting each GPU VRAM cap. Quarantined arms are excluded."
+        )
+    if n_verified_exact > 0 and n_comm_exact == 0 and n_topk == 0:
+        all_arms_sub = (
+            f"All {len(arms)} active arms are verified exact full-vocabulary KL evaluations "
+            "(lower Macro KL is closer to the unmodified native teacher)."
+        )
+    elif n_verified_exact == 0 and n_comm_exact > 0 and n_topk == 0:
+        all_arms_sub = (
+            f"All {n_comm_exact} active arms are community exact full-vocabulary KL submissions "
+            "(independent verification pending; lower Macro KL is closer to the unmodified native teacher)."
+        )
+    else:
+        sub_parts: list[str] = []
+        if n_verified_exact > 0:
+            sub_parts.append(f"{n_verified_exact} verified exact full-vocabulary KL arms ranked first")
+        if n_comm_exact > 0:
+            sub_parts.append(f"{n_comm_exact} community (unverified) exact full-vocabulary KL submissions")
+        if n_topk > 0:
+            sub_parts.append(
+                f"{n_topk} community top-K lower-bound submissions (top-K lower bounds are not directly comparable to exact full-vocabulary KL)"
+            )
+        all_arms_sub = f"Includes {', followed by '.join(sub_parts)}."
     is_nvme_page_fn = str(model_doc.get("offload_storage") or "").strip().lower() == "nvme" or fk == "ds41"
     if is_nvme_page_fn:
         frontier_note = (

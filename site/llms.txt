@@ -2,7 +2,7 @@
 
 > QuantMark measures exact FP64 full-vocabulary KL divergence of quantized LLMs against unmodified native-precision base teachers (BF16 or native FP8/FP4 with BF16 compute) across 10 domains (6 core + 4 held-out canary), 32K long-context, deterministic Layer-2 procedural splits, and a held-out Benchmax overfitting check. Higher Fidelity % (100 * exp(-Macro KL)) and lower Macro KL mean closer agreement with the full-precision teacher.
 
-Snapshot: 2026-12-30T19:32:41Z | 9 active model families | 670 active quants (quarantined arms excluded).
+Snapshot: 2026-12-30T19:51:53Z | 9 active model families | 673 active quants (quarantined arms excluded).
 
 ## Quick Machine-Readable Endpoints (Zero JS, 1 Fetch)
 
@@ -32,7 +32,7 @@ quantmark best --list-models --json
 
 ## Active Model Families and Per-Model Endpoints
 
-- `qwen4` (Qwen4-35B-A3B, teacher `Qwen/Qwen4-35B-A3B`, 199 entries, formats: bf16, exl3, exlr8, fitq, fitq2, fp8, gguf, int4, int8, mlx, mxfp4, nvfp4, rad, stq, utq): top overall `Official BF16 [Official Base] (100.00%, 65.2 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/qwen4.json | Page: https://kindlingai.github.io/quantmark/models/qwen4/
+- `qwen4` (Qwen4-35B-A3B, teacher `Qwen/Qwen4-35B-A3B`, 202 entries, formats: bf16, exl3, exlr8, fitq, fitq2, fp8, gguf, int4, int8, mlx, mxfp4, nvfp4, rad, stq, utq): top overall `Official BF16 [Official Base] (100.00%, 65.2 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/qwen4.json | Page: https://kindlingai.github.io/quantmark/models/qwen4/
 - `muse-glimmer-30b` (Muse-Glimmer-1.5-30B, teacher `meta-models/Muse-Glimmer-1.5-30B`, 83 entries, formats: bf16, exl3, exlr8, fitq, fitq2, fp8, gguf, int4, mlx, nvfp4, rad, stq): top overall `Official BF16 [Official Base] (100.00%, 51.9 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/muse-glimmer-30b.json | Page: https://kindlingai.github.io/quantmark/models/muse-glimmer-30b/
 - `glm53` (GLM-5.3-Flash, teacher `zai-org/GLM-5.3-Flash-BF16`, 81 entries, formats: awq, bf16, exl3, exlr8, fitq2, fp8, gguf, int4, mlx, nvfp4): top overall `Official BF16 [Official Base] (100.00%, 597.5 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/glm53.json | Page: https://kindlingai.github.io/quantmark/models/glm53/
 - `qwen38` (Qwen3.8-27B, teacher `Qwen/Qwen3.8-27B`, 64 entries, formats: awq, bf16, exl3, exlr8, fp8, gguf, int4, mlx, mxfp4, nvfp4): top overall `Official BF16 [Official Base] (100.00%, 51.0 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/qwen38.json | Page: https://kindlingai.github.io/quantmark/models/qwen38/

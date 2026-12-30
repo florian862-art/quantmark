@@ -1620,3 +1620,369 @@ def test_u8_weight_and_shard_sha256_guards(tmp_path: Path, monkeypatch):
     )))
     with pytest.raises(ValueError, match="mismatch"):
         resolve_adapter(idx_sha)
+
+
+def _scalar_ring_dequant_ref(
+    trellis_u32: np.ndarray,
+    scales_f32: np.ndarray,
+    signs_u32: np.ndarray,
+    cb_id: int,
+    orig_shape: tuple[int, ...] | None = None,
+) -> torch.Tensor:
+    """Independent scalar LSB-ring reference decoder for utq.v1 conformance checks."""
+    is_dense = trellis_u32.ndim == 3
+    tw = trellis_u32[None, ...] if is_dense else trellis_u32
+    sr = scales_f32[None, ...] if is_dense else scales_f32
+    su = signs_u32
+    e_all, n_rt, n_cb, nwords = tw.shape
+    rx2 = nwords // 4
+    k_even, k_odd = rx2 >> 1, (rx2 + 1) >> 1
+    n_dim, k_dim = n_rt * 32, n_cb * 8
+    lut = np.frombuffer(build_utq_signed_i8_lut(cb_id), dtype=np.int8).astype(np.float32) / 128.0
+    shift = UTQ_CB_SPECS[cb_id][2]
+    total_bits = nwords * 32
+    out = np.zeros((e_all, n_dim, k_dim), dtype=np.float32)
+    for e in range(e_all):
+        for rt in range(n_rt):
+            for cb in range(n_cb):
+                words = [int(w) for w in tw[e, rt, cb].tolist()]
+
+                def _read16(bit_pos: int) -> int:
+                    val = 0
+                    for b in range(16):
+                        p = (bit_pos + b) % total_bits
+                        val |= ((words[p >> 5] >> (p & 31)) & 1) << b
+                    return val
+
+                for lane in range(32):
+                    row = rt * 32 + lane
+                    sc = float(sr[e, row])
+                    base = 4 * lane * rx2 + k_even - 16
+                    for pair in range(4):
+                        st0 = _read16(base + pair * rx2)
+                        st1 = _read16(base + pair * rx2 + k_odd)
+                        idx0 = ((st0 * 0x6B859E4D) & 0xFFFFFFFF) >> shift
+                        idx1 = ((st1 * 0x6B859E4D) & 0xFFFFFFFF) >> shift
+                        out[e, row, cb * 8 + 2 * pair] = float(lut[idx0]) * sc
+                        out[e, row, cb * 8 + 2 * pair + 1] = float(lut[idx1]) * sc
+    h = np.array([[1.0]], dtype=np.float64)
+    for _ in range(7):
+        h = np.block([[h, h], [h, -h]])
+    h = (h / np.sqrt(128.0)).astype(np.float32)
+    out = torch.matmul(
+        torch.from_numpy(out).reshape(-1, k_dim // 128, 128), torch.from_numpy(h)
+    ).reshape(e_all, n_dim, k_dim).numpy()
+    su_words = su[None, :] if su.ndim == 1 else su
+    signs = np.ones((su_words.shape[0], k_dim), dtype=np.float32)
+    for r in range(su_words.shape[0]):
+        for k in range(k_dim):
+            if (int(su_words[r, k >> 5]) >> (k & 31)) & 1:
+                signs[r, k] = -1.0
+    if su.ndim == 1:
+        out *= signs[0][None, None, :]
+    else:
+        out *= signs[:, None, :]
+    t = torch.from_numpy(out.squeeze(0) if is_dense else out)
+    if orig_shape is not None:
+        if is_dense:
+            t = t[: orig_shape[0], : orig_shape[1]]
+        else:
+            t = t[: orig_shape[0], : orig_shape[1], : orig_shape[2]]
+    return t.contiguous()
+
+
+def test_utq_rate_high_exact_and_fail_closed(tmp_path: Path) -> None:
+    """rate_high (bpw_x2 in 13..16) matches scalar ring reference and rejects missing or unused flags."""
+    rng = np.random.default_rng(2026)
+    for rx2 in (13, 14, 15, 16):
+        for cid in (1, 2):
+            td = _dense_trellis(rng, 1, 16, rx2, "p")
+            got = dequant_utq_trellis(
+                td["p.trellis"], td["p.scales"], td["p.signs"], cid,
+                orig_shape=(29, 123), dtype=torch.float32,
+            )
+            ref = _scalar_ring_dequant_ref(
+                td["p.trellis"], td["p.scales"], td["p.signs"], cid, orig_shape=(29, 123)
+            )
+            assert torch.equal(got, ref), f"mismatch at bpw_x2={rx2}, cb_id={cid}"
+
+    # Ragged trellis_flat mixing low rate (bpw_x2=6, cb=0) and high rate (bpw_x2=13..16, cb=1/2)
+    flat_parts = []
+    rates = np.array([6, 13, 14, 15, 16], dtype=np.uint8)
+    cbs = np.array([0, 1, 2, 1, 2], dtype=np.uint8)
+    e_dim, n_rt, n_cb = len(rates), 1, 16
+    scales = rng.random((e_dim, n_rt * 32), dtype=np.float32) * 0.05 + 0.01
+    signs = rng.integers(0, 2**32, size=(n_cb * 8 // 32,), dtype=np.uint32)
+    refs = []
+    for e, (rx2, cid) in enumerate(zip(rates.tolist(), cbs.tolist())):
+        tw_e = rng.integers(0, 2**32, size=(n_rt, n_cb, 4 * rx2), dtype=np.uint32)
+        flat_parts.append(tw_e.reshape(-1))
+        refs.append(_scalar_ring_dequant_ref(tw_e, scales[e], signs, cid))
+    tf = np.concatenate(flat_parts)
+    got_flat = dequant_utq_trellis_flat(tf, scales, signs, rates, cbs, dtype=torch.float32)
+    assert torch.equal(got_flat, torch.stack(refs, dim=0))
+
+    # Invalid codebook for high rate & out-of-range rate (bpw_x2=17 -> nwords=68)
+    td13 = _dense_trellis(rng, 1, 16, 13, "p")
+    with pytest.raises(ValueError, match="pairing"):
+        dequant_utq_trellis(td13["p.trellis"], td13["p.scales"], td13["p.signs"], 0)
+    td17 = _dense_trellis(rng, 1, 16, 17, "p")
+    with pytest.raises(ValueError, match="nwords=68"):
+        dequant_utq_trellis(td17["p.trellis"], td17["p.scales"], td17["p.signs"], 2)
+
+    # Synthetic checkpoint with rectangular bpw_x2=13 declared with rate_high loads cleanly
+    pfx = "model.language_model.layers.0.mlp.shared_expert.gate_proj"
+    d_ok = tmp_path / "rh_ok"
+    d_ok.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 13, pfx),
+        str(d_ok / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="13",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "rate_high"]),
+        ),
+    )
+    (d_ok / "utq_config.json").write_text(json.dumps(_cfg(
+        required_features=["lsb_ring", "packed_1bit_u32_signs", "rate_high"],
+        tensors={pfx: {"shard": "model-utq-L000.safetensors"}},
+    )))
+    ad = UTQAdapter(d_ok)
+    assert ad.load_tensor(f"{pfx}.weight", dtype=torch.float32).shape == (32, 128)
+
+    # Missing rate_high in shard required_features_json fails closed
+    d_no_shard = tmp_path / "rh_no_shard_feat"
+    d_no_shard.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 13, pfx),
+        str(d_no_shard / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="13",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs"]),
+        ),
+    )
+    with pytest.raises(ValueError, match=r"requires 'rate_high' in required_features_json"):
+        UTQAdapter(d_no_shard)
+
+    # Missing rate_high in utq_config.json required_features fails closed
+    d_no_cfg = tmp_path / "rh_no_cfg_feat"
+    d_no_cfg.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 14, pfx),
+        str(d_no_cfg / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="14",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "rate_high"]),
+        ),
+    )
+    (d_no_cfg / "utq_config.json").write_text(json.dumps(_cfg(
+        required_features=["lsb_ring", "packed_1bit_u32_signs"],
+        tensors={pfx: {"shard": "model-utq-L000.safetensors"}},
+    )))
+    with pytest.raises(ValueError, match=r"utq_config\.json:.*requires 'rate_high' in required_features"):
+        UTQAdapter(d_no_cfg)
+
+    # Ragged trellis_flat with bpw_x2 >= 13 missing rate_high fails closed
+    rpfx = "model.language_model.layers.0.mlp.experts.down_proj"
+    d_flat_bad = tmp_path / "rh_flat_no_feat"
+    d_flat_bad.mkdir()
+    save_np(
+        {
+            f"{rpfx}.trellis_flat": tf,
+            f"{rpfx}.scales": scales,
+            f"{rpfx}.signs": signs,
+            f"{rpfx}.expert_bpw_x2": rates,
+            f"{rpfx}.expert_codebook_id": cbs,
+        },
+        str(d_flat_bad / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "per_expert_bpw"]),
+        ),
+    )
+    with pytest.raises(ValueError, match=r"requires 'rate_high' in required_features_json"):
+        UTQAdapter(d_flat_bad)
+
+    # Ragged trellis_flat with rate_high declared loads cleanly
+    d_flat_ok = tmp_path / "rh_flat_ok"
+    d_flat_ok.mkdir()
+    save_np(
+        {
+            f"{rpfx}.trellis_flat": tf,
+            f"{rpfx}.scales": scales,
+            f"{rpfx}.signs": signs,
+            f"{rpfx}.expert_bpw_x2": rates,
+            f"{rpfx}.expert_codebook_id": cbs,
+        },
+        str(d_flat_ok / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "per_expert_bpw", "rate_high"]),
+        ),
+    )
+    ad_flat = UTQAdapter(d_flat_ok)
+    assert torch.equal(ad_flat.load_tensor(f"{rpfx}.weight", dtype=torch.float32), got_flat)
+
+    # Missing rate_high in config.json:quantization_config fails closed
+    d_no_qcfg = tmp_path / "rh_no_qcfg_feat"
+    d_no_qcfg.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 15, pfx),
+        str(d_no_qcfg / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="15",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "rate_high"]),
+        ),
+    )
+    (d_no_qcfg / "config.json").write_text(json.dumps({
+        "quantization_config": {
+            "quant_method": "utq",
+            "format": "utq.v1",
+            "min_reader_version": 1,
+            "packaging_mode": "complete",
+            "required_features": ["lsb_ring", "packed_1bit_u32_signs"],
+        }
+    }))
+    with pytest.raises(ValueError, match=r"config\.json:.*requires 'rate_high' in required_features"):
+        UTQAdapter(d_no_qcfg)
+
+    # Unused rate_high in rectangular bpw_x2=12 shard required_features_json fails closed
+    d_unused_shard = tmp_path / "rh_unused_shard"
+    d_unused_shard.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 12, pfx),
+        str(d_unused_shard / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="12",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "rate_high"]),
+        ),
+    )
+    with pytest.raises(ValueError, match=r"unused 'rate_high' in required_features_json"):
+        UTQAdapter(d_unused_shard)
+
+    # Unused rate_high in utq_config.json required_features fails closed
+    d_unused_cfg = tmp_path / "rh_unused_cfg"
+    d_unused_cfg.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 12, pfx),
+        str(d_unused_cfg / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="12",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs"]),
+        ),
+    )
+    (d_unused_cfg / "utq_config.json").write_text(json.dumps(_cfg(
+        required_features=["lsb_ring", "packed_1bit_u32_signs", "rate_high"],
+        tensors={pfx: {"shard": "model-utq-L000.safetensors"}},
+    )))
+    with pytest.raises(ValueError, match=r"utq_config\.json: unused 'rate_high' in required_features"):
+        UTQAdapter(d_unused_cfg)
+
+    # Unused rate_high in complete-mode config.json:quantization_config fails closed
+    d_unused_qcfg = tmp_path / "rh_unused_qcfg"
+    d_unused_qcfg.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 12, pfx),
+        str(d_unused_qcfg / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="12",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs"]),
+        ),
+    )
+    (d_unused_qcfg / "config.json").write_text(json.dumps({
+        "quantization_config": {
+            "quant_method": "utq",
+            "format": "utq.v1",
+            "min_reader_version": 1,
+            "packaging_mode": "complete",
+            "required_features": ["lsb_ring", "packed_1bit_u32_signs", "rate_high"],
+        }
+    }))
+    with pytest.raises(ValueError, match=r"config\.json: unused 'rate_high' in required_features"):
+        UTQAdapter(d_unused_qcfg)
+
+    # Unused rate_high in ragged trellis_flat ([6, 12]) shard fails closed
+    lo_rates = np.array([6, 12], dtype=np.uint8)
+    lo_cbs = np.array([0, 2], dtype=np.uint8)
+    lo_scales = rng.random((len(lo_rates), n_rt * 32), dtype=np.float32) * 0.05 + 0.01
+    lo_flat = np.concatenate([
+        rng.integers(0, 2**32, size=(n_rt, n_cb, 4 * int(r)), dtype=np.uint32).reshape(-1)
+        for r in lo_rates
+    ])
+    d_unused_flat = tmp_path / "rh_unused_flat"
+    d_unused_flat.mkdir()
+    save_np(
+        {
+            f"{rpfx}.trellis_flat": lo_flat,
+            f"{rpfx}.scales": lo_scales,
+            f"{rpfx}.signs": signs,
+            f"{rpfx}.expert_bpw_x2": lo_rates,
+            f"{rpfx}.expert_codebook_id": lo_cbs,
+        },
+        str(d_unused_flat / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "per_expert_bpw", "rate_high"]),
+        ),
+    )
+    with pytest.raises(ValueError, match=r"unused 'rate_high' in required_features_json"):
+        UTQAdapter(d_unused_flat)
+
+    # Unused rate_high in auxiliary non-trellis shard fails closed
+    d_unused_aux = tmp_path / "rh_unused_aux"
+    d_unused_aux.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 12, pfx),
+        str(d_unused_aux / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="12",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs"]),
+        ),
+    )
+    save_np(
+        {"model.language_model.norm.weight": np.ones((4,), dtype=np.float32)},
+        str(d_unused_aux / "model-utq-aux.safetensors"),
+        metadata={
+            "schema_version": "utq.v1",
+            "min_reader_version": "1",
+            "required_features_json": json.dumps(["rate_high"]),
+        },
+    )
+    with pytest.raises(ValueError, match=r"unused 'rate_high' in required_features_json"):
+        UTQAdapter(d_unused_aux)
+
+    # Per-shard enforcement: shard 0 uses bpw_x2=13 with rate_high, shard 1 is bpw_x2=12 with unused rate_high
+    pfx2 = "model.language_model.layers.1.mlp.shared_expert.gate_proj"
+    d_unused_s2 = tmp_path / "rh_unused_second_shard"
+    d_unused_s2.mkdir()
+    save_np(
+        _dense_trellis(rng, 1, 16, 13, pfx),
+        str(d_unused_s2 / "model-utq-L000.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="13",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "rate_high"]),
+        ),
+    )
+    save_np(
+        _dense_trellis(rng, 1, 16, 12, pfx2),
+        str(d_unused_s2 / "model-utq-L001.safetensors"),
+        metadata=_meta(
+            codebook_id="2",
+            bpw_x2="12",
+            required_features_json=json.dumps(["lsb_ring", "packed_1bit_u32_signs", "rate_high"]),
+        ),
+    )
+    (d_unused_s2 / "utq_config.json").write_text(json.dumps(_cfg(
+        required_features=["lsb_ring", "packed_1bit_u32_signs", "rate_high"],
+        tensors={
+            pfx: {"shard": "model-utq-L000.safetensors"},
+            pfx2: {"shard": "model-utq-L001.safetensors"},
+        },
+    )))
+    with pytest.raises(ValueError, match=r"model-utq-L001\.safetensors: unused 'rate_high' in required_features_json"):
+        UTQAdapter(d_unused_s2)

@@ -5,7 +5,7 @@
 Implements the frozen ``utq.v1`` specification (Apache-2.0, https://github.com/swbiggart/utq)
 using only NumPy, PyTorch, and safetensors (zero external runtime dependencies):
 
-- Uniform and half-integer trellis linears (``bpw_x2`` in ``2..12``, ``1.0..6.0 bpw``) across
+- Uniform and half-integer trellis linears (``bpw_x2`` in ``2..16``, ``1.0..8.0 bpw``) across
   all three signed ``int8`` Gaussian codebooks (``gauss128_i8``, ``gauss512_i8``, ``gauss1024_i8``),
   generated analytically via Acklam's inverse normal CDF and verified against ``spec/luts.sha256``.
 - ``TILE_32x8`` LSB-first circular bitstreams (``mul_const = 0x6B859E4D``, ``scale_factor = 128.0``),
@@ -68,7 +68,7 @@ UTQ_MAX_READER_VERSION = 1
 UTQ_AUX_GROUP_SIZE = 64
 UTQ_KNOWN_FEATURES: frozenset[str] = frozenset({
     "lsb_ring", "packed_1bit_u32_signs", "embedding", "tied_weights",
-    "rate_1p0", "per_expert_bpw", "int8_gs64", "nf4_ple_gs64", "nf4_mtp_gs64",
+    "rate_1p0", "rate_high", "per_expert_bpw", "int8_gs64", "nf4_ple_gs64", "nf4_mtp_gs64",
 })
 # cb_id -> (name, half_size, hash_shift, pinned_sha256) from utq.v1 spec/luts.sha256
 UTQ_CB_SPECS: dict[int, tuple[str, int, int, str]] = {
@@ -165,7 +165,7 @@ def _hadamard_128_cpu_f32() -> torch.Tensor:
 
 
 def _valid_rate_cb(rate_x2: int, cb_id: int) -> bool:
-    return 2 <= rate_x2 <= 12 and ((cb_id == 0) if rate_x2 <= 7 else (cb_id in (1, 2)))
+    return 2 <= rate_x2 <= 16 and ((cb_id == 0) if rate_x2 <= 7 else (cb_id in (1, 2)))
 
 
 def _as_u32_tensor(x: np.ndarray | torch.Tensor, device: torch.device) -> torch.Tensor:
@@ -239,8 +239,8 @@ def dequant_utq_trellis(
     if tw.ndim != 4:
         raise ValueError(f"Expected 3D or 4D UTQ trellis tensor, got shape {tuple(tw_raw.shape)}")
     e_all, n_rt, n_cb, nwords = tw.shape
-    if nwords % 4 != 0 or not (8 <= nwords <= 48):
-        raise ValueError(f"Invalid UTQ trellis nwords={nwords} (expected multiple of 4 in 8..48)")
+    if nwords % 4 != 0 or not (8 <= nwords <= 64):
+        raise ValueError(f"Invalid UTQ trellis nwords={nwords} (expected multiple of 4 in 8..64)")
     rate_x2 = nwords // 4
     if not _valid_rate_cb(rate_x2, cb_id):
         raise ValueError(f"Invalid UTQ (bpw_x2={rate_x2}, codebook_id={cb_id}) pairing")
@@ -266,22 +266,27 @@ def dequant_utq_trellis(
             )
         return out
     k_even, k_odd = rate_x2 >> 1, (rate_x2 + 1) >> 1
-    tw_ring = torch.cat([tw[..., -1:], tw, torch.zeros((e_all, n_rt, n_cb, 2), dtype=torch.int64, device=dev)], dim=-1)
+    tw_ring = torch.cat([tw[..., -1:], tw, torch.zeros((e_all, n_rt, n_cb, 3), dtype=torch.int64, device=dev)], dim=-1)
     b0 = 16 + 4 * torch.arange(32, device=dev, dtype=torch.int64) * rate_x2 + k_even
     widx, off = b0 >> 5, b0 & 31
-    t0, t1, t2 = tw_ring[..., widx], tw_ring[..., widx + 1], tw_ring[..., widx + 2]
+    t0, t1, t2, t3 = tw_ring[..., widx], tw_ring[..., widx + 1], tw_ring[..., widx + 2], tw_ring[..., widx + 3]
     rsh_mask = (1 << (32 - off)) - 1
-    lo32 = torch.where(off == 0, t0, ((t0 >> off) & rsh_mask) | ((t1 << (32 - off)) & 0xFFFFFFFF))
-    hi32 = torch.where(off == 0, t1, ((t1 >> off) & rsh_mask) | ((t2 << (32 - off)) & 0xFFFFFFFF))
+    w0 = torch.where(off == 0, t0, ((t0 >> off) & rsh_mask) | ((t1 << (32 - off)) & 0xFFFFFFFF))
+    w1 = torch.where(off == 0, t1, ((t1 >> off) & rsh_mask) | ((t2 << (32 - off)) & 0xFFFFFFFF))
+    w2 = torch.where(off == 0, t2, ((t2 >> off) & rsh_mask) | ((t3 << (32 - off)) & 0xFFFFFFFF))
     states_list = []
     for pair in range(4):
         for sh in (pair * rate_x2, pair * rate_x2 + k_odd):
             if sh + 16 <= 32:
-                st = (lo32 >> sh) & 0xFFFF
-            elif sh >= 32:
-                st = (hi32 >> (sh - 32)) & 0xFFFF
+                st = (w0 >> sh) & 0xFFFF
+            elif sh < 32:
+                st = ((w0 >> sh) | (w1 << (32 - sh))) & 0xFFFF
+            elif sh + 16 <= 64:
+                st = (w1 >> (sh - 32)) & 0xFFFF
+            elif sh < 64:
+                st = ((w1 >> (sh - 32)) | (w2 << (64 - sh))) & 0xFFFF
             else:
-                st = ((lo32 >> sh) | (hi32 << (32 - sh))) & 0xFFFF
+                st = (w2 >> (sh - 64)) & 0xFFFF
             states_list.append(st)
     states = torch.stack(states_list, dim=-1).permute(0, 1, 3, 2, 4).reshape(e_all, n_dim, k_dim)
     lut_arr = array.array("b")
@@ -1137,17 +1142,31 @@ class UTQAdapter(QuantAdapter):
         for qcfg in hf_qcfgs:
             if isinstance(qcfg.get("required_features"), list):
                 declared_features.update(qcfg["required_features"])
-        n_trellis, n_ragged, has_any_flat = self._register_utq_projections(
+        n_trellis, n_ragged, has_any_flat, has_any_rate_high = self._register_utq_projections(
             shard_keys, shard_meta, raw, owners, consumed, rate_hist, declared_features
         )
         for _, ucfg in utq_cfgs:
-            if has_any_flat and "per_expert_bpw" not in (ucfg.get("required_features") or []):
+            ucfg_feats = ucfg.get("required_features") or []
+            if has_any_flat and "per_expert_bpw" not in ucfg_feats:
                 raise ValueError("utq_config.json: .trellis_flat requires 'per_expert_bpw' in required_features")
+            if has_any_rate_high and "rate_high" not in ucfg_feats:
+                raise ValueError("utq_config.json: bpw_x2 >= 13 requires 'rate_high' in required_features")
+            if not has_any_rate_high and "rate_high" in ucfg_feats:
+                raise ValueError("utq_config.json: unused 'rate_high' in required_features (no bpw_x2 >= 13 tensors)")
         for qcfg in hf_qcfgs:
+            qcfg_feats = qcfg.get("required_features") or []
             if has_any_flat and (
                 qcfg.get("packaging_mode") == "complete" or "required_features" in qcfg
-            ) and "per_expert_bpw" not in (qcfg.get("required_features") or []):
+            ) and "per_expert_bpw" not in qcfg_feats:
                 raise ValueError("config.json: .trellis_flat requires 'per_expert_bpw' in required_features")
+            if has_any_rate_high and (
+                qcfg.get("packaging_mode") == "complete" or "required_features" in qcfg
+            ) and "rate_high" not in qcfg_feats:
+                raise ValueError("config.json: bpw_x2 >= 13 requires 'rate_high' in required_features")
+            if not has_any_rate_high and (
+                qcfg.get("packaging_mode") == "complete" or "required_features" in qcfg
+            ) and "rate_high" in qcfg_feats:
+                raise ValueError("config.json: unused 'rate_high' in required_features (no bpw_x2 >= 13 tensors)")
         n_int8, n_nf4, n_fp8_ple, n_fp8_pt = self._register_aux_and_plain(raw, owners, consumed, declared_features)
         self._moe_fused, self._moe_replaced_split = self._register_moe_aliases()
         if verify_shard_sha256:
@@ -1177,9 +1196,10 @@ class UTQAdapter(QuantAdapter):
         consumed: set[str],
         rate_hist: dict[str, int],
         declared_features: set[str],
-    ) -> tuple[int, int, bool]:
+    ) -> tuple[int, int, bool, bool]:
         n_trellis = n_ragged = 0
         has_any_flat = False
+        has_any_rate_high = False
         for sname in sorted(shard_keys):
             keys = shard_keys[sname]
             t_keys = sorted(k for k in keys if k.endswith(".trellis"))
@@ -1201,7 +1221,12 @@ class UTQAdapter(QuantAdapter):
                             raw_f = json.loads(meta["required_features_json"])
                         except Exception as exc:
                             raise ValueError(f"{sname}: invalid required_features_json ({exc})") from exc
-                        declared_features.update(_check_features(raw_f, sname))
+                        aux_feats = _check_features(raw_f, sname)
+                        if "rate_high" in aux_feats:
+                            raise ValueError(
+                                f"{sname}: unused 'rate_high' in required_features_json (no bpw_x2 >= 13 tensors)"
+                            )
+                        declared_features.update(aux_feats)
                 continue
             t_pfxs = {k[:-8] for k in t_keys}
             f_pfxs = {k[:-13] for k in f_keys}
@@ -1210,7 +1235,9 @@ class UTQAdapter(QuantAdapter):
                 raise ValueError(f"{sname}: conflicting .trellis and .trellis_flat for {dup[0]!r}")
             has_rect, has_flat = bool(t_keys), bool(f_keys)
             has_any_flat = has_any_flat or has_flat
-            declared_features.update(_validate_utq_shard_meta(meta, sname, has_rect=has_rect, has_flat=has_flat))
+            shard_feats = _validate_utq_shard_meta(meta, sname, has_rect=has_rect, has_flat=has_flat)
+            declared_features.update(shard_feats)
+            shard_has_rate_high = False
 
             signs_alias: dict[str, str] = {}
             if "signs_alias_json" in meta:
@@ -1248,9 +1275,11 @@ class UTQAdapter(QuantAdapter):
                     raise ValueError(f"{sname}:{tk}: invalid trellis dtype/shape ({raw[tk].get('dtype')}, {t_sh})")
                 n_rt, n_cb, nw = int(t_sh[-3]), int(t_sh[-2]), int(t_sh[-1])
                 if (n_rt <= 0 or n_cb <= 0 or (len(t_sh) == 4 and int(t_sh[0]) <= 0)
-                        or nw % 4 or not (8 <= nw <= 48) or (n_cb * 8) % 128):
+                        or nw % 4 or not (8 <= nw <= 64) or (n_cb * 8) % 128):
                     raise ValueError(f"{sname}:{tk}: invalid trellis geometry {t_sh}")
                 rx2 = nw // 4
+                if rx2 >= 13:
+                    shard_has_rate_high = True
                 if len(t_sh) == 4:
                     e_dim = int(t_sh[0])
                     padded = (e_dim, n_rt * 32, n_cb * 8)
@@ -1311,6 +1340,9 @@ class UTQAdapter(QuantAdapter):
                 for tk_name in (eb_k, ec_k):
                     if str(raw[tk_name].get("dtype") or "") != "U8" or raw[tk_name]["shape"] != [e_dim]:
                         raise ValueError(f"{sname}:{tk_name}: expected (U8, [{e_dim}])")
+                with safe_open(self._raw_to_shard[eb_k], framework="pt", device="cpu") as f_eb:
+                    if any(int(r) >= 13 for r in f_eb.get_tensor(eb_k).tolist()):
+                        shard_has_rate_high = True
                 padded = (e_dim, int(sc_sh[1]), int(su_sh[-1]) * 32)
                 if pfx in orig_shapes:
                     _validate_orig_shape(orig_shapes[pfx], padded, f"{sname}:{pfx}")
@@ -1338,7 +1370,12 @@ class UTQAdapter(QuantAdapter):
                 }
                 rate_hist["ragged"] = rate_hist.get("ragged", 0) + 1
                 n_ragged += 1
-        return n_trellis, n_ragged, has_any_flat
+            if shard_has_rate_high and "rate_high" not in shard_feats:
+                raise ValueError(f"{sname}: bpw_x2 >= 13 requires 'rate_high' in required_features_json")
+            if not shard_has_rate_high and "rate_high" in shard_feats:
+                raise ValueError(f"{sname}: unused 'rate_high' in required_features_json (no bpw_x2 >= 13 tensors)")
+            has_any_rate_high = has_any_rate_high or shard_has_rate_high
+        return n_trellis, n_ragged, has_any_flat, has_any_rate_high
 
     def _validate_manifest_tensors(
         self, cfg_dir: Path, ucfg: dict[str, Any], owners: dict[str, str]

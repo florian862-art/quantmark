@@ -2267,6 +2267,7 @@ def _build_repro_cmd(
     gpu_vram_gib: float | None = None,
     ram_offload_gib: float | None = None,
     offload_note: str | None = None,
+    mlx_qwen4_norms: str | None = None,
 ) -> str:
     """Build an executable `quantmark eval` CLI command matching the T2 contract with `--out` and zero doubled revisions."""
     clean_repo, clean_rev = _normalize_repo_and_revision(model_id, revision, where=slug or model_id or "repro_cmd")
@@ -2281,12 +2282,9 @@ def _build_repro_cmd(
     out_path = f"submissions/{fam_part}/{prov_part}/{slug_part}.json"
 
     if slice_name == "full_standard":
-        if qfmt in ("gguf", "exl3", "mlx", "utq"):
-            loader = qfmt
-        elif qfmt in ("bf16", "fp8", "fp8-fp4", "fp8-mxfp4", "mxfp4", "nvfp4", "int4", "int8", "awq"):
-            loader = "hf"
-        else:
+        if qfmt in ("fitq", "fitq2", "fitqp", "ftq", "exlr8", "exlr8-v2"):
             return ""
+        loader = qfmt if qfmt in ("gguf", "exl3", "mlx", "utq") else "hf"
         parts = [
             "quantmark eval --suite full_standard",
             f"--model {shlex.quote(t)}",
@@ -2302,6 +2300,10 @@ def _build_repro_cmd(
         parts.append(f"--disk-size-gib {disk_size_gib:.2f}" if disk_size_gib is not None else "--disk-size-gib <disk-size-gib>")
         if gpu_vram_gib is not None and ram_offload_gib is not None:
             parts.append(f"--gpu-vram-gib {gpu_vram_gib:.2f} --ram-offload-gib {ram_offload_gib:.2f}")
+        if loader == "mlx":
+            parts.append(f"--effective-bpw {effective_bpw:.3f}" if effective_bpw is not None else "--effective-bpw <effective-bpw>")
+            if mlx_qwen4_norms in ("w", "1+w"):
+                parts.append(f"--mlx-qwen4-norms {shlex.quote(mlx_qwen4_norms)}")
         parts.append(f"--out {shlex.quote(out_path)}")
         return " ".join(parts)
 
@@ -4081,6 +4083,7 @@ def load_community_submission(
             gpu_vram_gib=mem_split["gpu_vram_gib"] if mem_split["vram_split_recorded"] else None,
             ram_offload_gib=mem_split["ram_offload_gib"] if mem_split["vram_split_recorded"] else None,
             offload_note=mem_split["offload_note"] if mem_split["vram_split_recorded"] else None,
+            mlx_qwen4_norms=str(d.get("mlx_qwen4_norms") or "").strip() or None,
         )),
         "visibility": "public",
         "is_private": False,

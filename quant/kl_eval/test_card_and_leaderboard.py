@@ -3357,8 +3357,12 @@ def test_unverified_exact_shared_ui_and_fitq2_recipe_fixes(tmp_path: Path) -> No
     # 2. _build_repro_cmd for full_standard: mlx/utq native loaders, hf for standard HF quants, empty for fitq2
     cmd_fitq2 = bl._build_repro_cmd("org/Base", "author/Base-FITQ2", "fitq2", "", slice_name="full_standard", family_key="hy41f", provider="author")
     assert cmd_fitq2 == ""
-    cmd_mlx = bl._build_repro_cmd("org/Base", "author/Base-MLX", "mlx", "", slice_name="full_standard", family_key="qwen4", provider="author")
+    cmd_mlx = bl._build_repro_cmd(
+        "org/Base", "author/Base-MLX", "mlx", "", slice_name="full_standard",
+        family_key="qwen4", provider="author", disk_size_gib=20.0, effective_bpw=4.125, mlx_qwen4_norms="w",
+    )
     assert "--format mlx" in cmd_mlx and "--quant-format" not in cmd_mlx
+    assert "--effective-bpw 4.125" in cmd_mlx and "--mlx-qwen4-norms w" in cmd_mlx
     cmd_utq = bl._build_repro_cmd("org/Base", "author/Base-UTQ", "utq", "", slice_name="full_standard", family_key="qwen4", provider="author")
     assert "--format utq" in cmd_utq and "--quant-format" not in cmd_utq
     cmd_int4 = bl._build_repro_cmd("org/Base", "author/Base-GPTQ", "int4", "", slice_name="full_standard", family_key="qwen4", provider="author")

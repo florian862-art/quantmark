@@ -1,6 +1,7 @@
 """Exact full-vocab scoring of local MLX folders: tiny Muse Glimmer checkpoint with affine, TCQ and plain tensors."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -8,7 +9,7 @@ import torch
 from safetensors.torch import save_file
 
 from quant.kl_eval import exact_runner as er
-from quant.kl_eval.loaders.mlx_adapter import dequant_mlx_affine
+from quant.kl_eval.loaders.mlx_adapter import MLXAdapter, dequant_mlx_affine
 from quant.kl_eval.loaders.mlx_tcq import tcq_weight
 from quant.kl_eval.test_mlx_adapter import pack_mlx, quantize_np
 
@@ -153,6 +154,317 @@ def test_mlx_stacked_experts_fill_the_fused_gate_up_tensor(tmp_path):
     save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
     with pytest.raises(ValueError):
         er.make_mlx_row_logit_fn(d, device="cpu")
+
+
+def _put_tcq(out, trellis, mod, shape, rng, n=N_TCQ, codebook="pair1-w16"):
+    """Store a random TCQ matrix ``[out, in]`` or expert stack ``[E, out, in]``, padded to 128; return its weight."""
+    *lead, o, i = shape
+    op, ip = (-(-d // 128) * 128 for d in (o, i))
+    raw = rng.integers(0, 2**32, (*lead, op // 32, ip // 16, 2, n // 2), dtype=np.uint64).astype(np.uint32)
+    suh, svh = (torch.from_numpy(rng.normal(0, 0.05, (*lead, d)).astype(np.float32)) for d in (ip, op))
+    out.update({f"{mod}.trellis": torch.from_numpy(raw.view(np.int32)), f"{mod}.suh": suh, f"{mod}.svh": svh})
+    trellis[mod] = n
+    one = lambda *x: tcq_weight(raw[x], suh[x], svh[x], n=n, codebook=codebook, shape=(o, i), dtype=torch.bfloat16)
+    return torch.stack([one(x) for x in range(lead[0])]) if lead else one()
+
+
+@pytest.mark.parametrize("n, book", [(N_TCQ, "pair1-w16"), (72, "spec1-w16")])
+@pytest.mark.parametrize("fused", [True, False])
+def test_mlx_tcq_expert_stacks_and_padded_matrices(tmp_path, fused, n, book):
+    """TCQ experts ``[E, ...]``, with gate + up fused or apart, and matrices that are not multiples of 128."""
+    pytest.importorskip("transformers.models.gemma4")
+    d = tmp_path / "g"
+    d.mkdir()
+    cfg = {"architectures": ["Gemma4ForConditionalGeneration"], "model_type": "gemma4",
+           "text_config": {**GEMMA, "hidden_size": 128, "intermediate_size": 160, "moe_intermediate_size": 192}}
+    (d / "config.json").write_text(json.dumps(cfg))
+    torch.manual_seed(0)
+    ref = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
+    ref = type(ref)._from_config(ref.config, dtype=torch.bfloat16).eval()
+    rng = np.random.default_rng(0)
+    out, trellis, experts = {}, {}, {}
+    put = lambda mod, shape: _put_tcq(out, trellis, mod, shape, rng, n=n, codebook=book)
+    with torch.no_grad():
+        for name, p in ref.named_parameters():
+            mlx = "language_model." + name
+            if name.endswith(".experts.gate_up_proj"):
+                base = mlx.replace("gate_up_proj", "switch_glu.")
+                halves = [(*p.shape[:1], p.shape[1] // 2, p.shape[2])] * 2
+                p.copy_(put(base + "gate_up_proj", p.shape) if fused else torch.cat(
+                    [put(base + leaf, h) for leaf, h in zip(("gate_proj", "up_proj"), halves)], 1))
+            elif name.endswith(".experts.down_proj"):
+                mod = mlx.replace("down_proj", "switch_glu.down_proj")
+                p.copy_(put(mod, p.shape))
+                experts[f"{mod}.weight"] = p.detach()
+            elif ".mlp." in name and p.ndim == 2:
+                p.copy_(put(mlx.removesuffix(".weight"), p.shape))
+            elif name.endswith("embed_tokens.weight"):
+                codes, s, b = quantize_np(p.float().numpy(), 4, 32)
+                packed = pack_mlx(codes, 4)
+                s, b = torch.from_numpy(s), torch.from_numpy(b)
+                out.update({mlx: torch.from_numpy(packed.view(np.int32).copy()),
+                            mlx.replace(".weight", ".scales"): s, mlx.replace(".weight", ".biases"): b})
+                p.copy_(dequant_mlx_affine(packed, s, b, bits=4, group_size=32, dtype=torch.bfloat16))
+            else:
+                p.normal_(0, 0.05) if p.ndim > 1 else None
+                out[mlx] = p.detach().clone()
+        for name, b in ref.named_buffers():
+            if name.endswith("layer_scalar"):
+                b.fill_(0.75)
+                out["language_model." + name] = b.detach().clone()
+    assert any(k.endswith(".mlp.up_proj") for k in trellis)
+    assert out["language_model.model.layers.0.mlp.up_proj.svh"].shape == (256,)  # 160 rows, padded
+    save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
+    (d / "config.json").write_text(json.dumps({**cfg, "quantization": {"bits": 4, "group_size": 32}, "trellis": trellis,
+                                               "trellis_codebook": book}))
+    ids, pos = np.arange(3, 43, dtype=np.int64), np.array([5, 17, 38])
+    run, close = er.make_mlx_row_logit_fn(d, device="cpu")
+    got = run(ids, pos)
+    close()
+    assert torch.equal(got, _logits(ref, ids)[torch.from_numpy(pos)])
+
+    shapes = {k: tuple(w.shape) for k, w in experts.items()}  # the same stacks, cropped by the adapter itself
+    adapter = MLXAdapter(d, tcq_shapes=shapes)
+    assert shapes and all(torch.equal(adapter.load_tensor(k), w) for k, w in experts.items())
+    k, (e, o, i) = next(iter(shapes.items()))
+    for bad in ((e + 1, o, i), (o, i), (e, o + 128, i)):
+        with pytest.raises(ValueError, match="tcq_shapes"):
+            MLXAdapter(d, tcq_shapes={k: bad})
+
+
+@pytest.mark.parametrize("converted", [True, False])
+def test_mlx_qwen3_5_conv1d_and_shifted_norms(tmp_path, converted):
+    """mlx-vlm stores the Qwen3.5 / 3.8 conv1d channels-last and its RMSNorm weights as 1 + w."""
+    pytest.importorskip("transformers.models.qwen3_5")
+    d = tmp_path / "q"
+    d.mkdir()
+    text = dict(model_type="qwen3_5_text", hidden_size=128, intermediate_size=256, num_hidden_layers=2,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=32, vocab_size=V, linear_conv_kernel_dim=4,
+                linear_key_head_dim=32, linear_value_head_dim=32, linear_num_key_heads=4, linear_num_value_heads=4,
+                layer_types=["linear_attention", "full_attention"], tie_word_embeddings=False, pad_token_id=0,
+                rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 0.25,
+                                 "mrope_section": [2, 1, 1], "mrope_interleaved": True})
+    cfg = {"architectures": ["Qwen3_5ForConditionalGeneration"], "model_type": "qwen3_5", "text_config": text}
+    (d / "config.json").write_text(json.dumps(cfg))
+    torch.manual_seed(0)
+    ref = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
+    ref = type(ref)._from_config(ref.config, dtype=torch.bfloat16).eval()
+    rng = np.random.default_rng(0)
+    out, trellis, shifted = {}, {}, 0
+    with torch.no_grad():
+        for name, p in ref.named_parameters():
+            if ".visual." in name:
+                continue
+            mlx = name.replace("model.language_model.", "language_model.model.").replace("lm_head.", "language_model.lm_head.")
+            mod = mlx.removesuffix(".weight")
+            if name.endswith(".conv1d.weight"):
+                out[mlx] = p.detach().transpose(1, 2).clone() if converted else p.detach().clone()
+            elif p.ndim == 2 and p.shape[0] % 128 == 0 and "lm_head" not in name:
+                p.copy_(_put_tcq(out, trellis, mod, p.shape, rng))
+            elif name.endswith("lm_head.weight"):
+                codes, s, b = quantize_np(p.float().numpy(), 4, 32)
+                packed = pack_mlx(codes, 4)
+                s, b = torch.from_numpy(s), torch.from_numpy(b)
+                out.update({mlx: torch.from_numpy(packed.view(np.int32).copy()), f"{mod}.scales": s, f"{mod}.biases": b})
+                p.copy_(dequant_mlx_affine(packed, s, b, bits=4, group_size=32, dtype=torch.bfloat16))
+            elif p.ndim == 1 and "linear_attn.norm" not in name and name.endswith("norm.weight"):
+                stored = 1 + torch.randn_like(p) * 0.2
+                stored[:2] = torch.tensor([0.05005, 0.2002])  # stored - 1 has no exact bf16 value
+                if converted:
+                    p.data = stored.float() - 1
+                    out[mlx] = stored
+                else:
+                    out[mlx] = p.copy_(stored - 1).detach().clone()
+                shifted += 1
+            else:
+                out[mlx] = p.detach().clone()
+    assert shifted == 7 and any("linear_attn" in k for k in trellis)
+    save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
+    (d / "config.json").write_text(json.dumps({**cfg, "quantization": {"bits": 4, "group_size": 32}, "trellis": trellis}))
+    ids, pos = np.arange(3, 43, dtype=np.int64), np.array([5, 17, 38])
+    run, close = er.make_mlx_row_logit_fn(d, device="cpu")
+    got = run(ids, pos)
+    close()
+    assert torch.equal(got, _logits(ref, ids)[torch.from_numpy(pos)])
+
+
+def test_mlx_qwen3_5_without_conv1d_is_refused():
+    """Without a conv1d weight nothing shows if the norms are w or 1 + w."""
+    class Qwen3_5RMSNorm(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.empty(8, device="meta"))
+
+    adapter = SimpleNamespace(format_name="mlx", list_tensors=lambda: ["norm.weight"], tensor_kind=lambda k: "plain",
+                              load_tensor=lambda k, **_: torch.ones(8))
+    model = torch.nn.Sequential()
+    model.add_module("norm", Qwen3_5RMSNorm())
+    with pytest.raises(ValueError, match="no conv1d weights"):
+        er._materialize_utq_adapter_into_skeleton(model, adapter, dtype=torch.bfloat16, device_map=None,
+                                                  default_device=torch.device("cpu"))
+
+
+@pytest.mark.parametrize("form", ["affine", "tcq", "tcq_fused", "table_file"])
+def test_mlx_qwen4_moe_experts_and_ngram_table(tmp_path, monkeypatch, form):
+    """mlx-vlm keeps Qwen4 experts under ``mlp.switch_mlp`` and the n-gram table in ``.shards.N``."""
+    pytest.importorskip("transformers.models.qwen4_moe")
+    d = tmp_path / "q4"
+    d.mkdir()
+    text = dict(model_type="qwen4_moe_text", hidden_size=128, moe_intermediate_size=128, num_hidden_layers=2,
+                shared_expert_intermediate_size=128, num_experts=4, num_experts_per_tok=2, num_attention_heads=4,
+                num_key_value_heads=2, head_dim=32, vocab_size=V, linear_key_head_dim=32, linear_value_head_dim=32,
+                linear_num_key_heads=4, linear_num_value_heads=4, hc_count=2, hc_lowrank=32, ple_layer_ids=[1],
+                ple_embed_dim=128, ngram_vocab_size_base=50, heads_per_ngram=2, split_ngram_parts=4,
+                indexer_n_heads=2, indexer_head_dim=32, indexer_budget=16, tie_word_embeddings=False, pad_token_id=0,
+                eos_token_id=1, layer_types=["linear_attention", "full_attention"],
+                rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 0.25,
+                                 "mrope_section": [2, 1, 1], "mrope_interleaved": True})
+    cfg = {"architectures": ["Qwen4MoeForConditionalGeneration"], "model_type": "qwen4_moe", "text_config": text}
+    (d / "config.json").write_text(json.dumps(cfg))
+    torch.manual_seed(0)
+    ref = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
+    ref = type(ref)._from_config(ref.config, dtype=torch.bfloat16).eval()
+    rng = np.random.default_rng(0)
+    out, trellis, seen = {}, {}, set()
+
+    def affine(mod, w):
+        codes, s, b = quantize_np(w.float().numpy(), 4, 32)
+        packed = pack_mlx(codes, 4)
+        s, b = torch.from_numpy(s), torch.from_numpy(b)
+        out.update({f"{mod}.weight": torch.from_numpy(packed.view(np.int32).copy()), f"{mod}.scales": s, f"{mod}.biases": b})
+        return dequant_mlx_affine(packed, s, b, bits=4, group_size=32, dtype=torch.bfloat16)
+
+    def put(mod, w):
+        if form in ("affine", "table_file"):
+            return affine(mod, w)
+        return _put_tcq(out, trellis, mod, w.shape, rng)
+
+    with torch.no_grad():
+        for name, p in ref.named_parameters():
+            if ".visual." in name:
+                continue
+            mlx = name.replace("model.language_model.", "language_model.model.").replace("lm_head.", "language_model.lm_head.")
+            mod = mlx.removesuffix(".weight").replace(".mlp.experts.", ".mlp.switch_mlp.")
+            if name.endswith(".experts.gate_up_proj"):
+                seen.add("gate_up")
+                pair = [mod.replace("gate_up_proj", x) for x in ("gate_proj", "up_proj")]
+                p.copy_(put(mod, p) if form == "tcq_fused" else
+                        torch.cat([put(m, w.contiguous()) for m, w in zip(pair, p.chunk(2, 1))], 1))
+            elif name.endswith(".experts.down_proj"):
+                seen.add("down")
+                p.copy_(put(mod, p))
+            elif name.endswith("ngram_embedding.weight"):
+                seen.add("table")
+                p.copy_(torch.cat([affine(f"{mod}.shards.{i}", w) for i, w in enumerate(p.chunk(12))]))
+                assert f"{mod}.shards.11.weight" in out  # 10 and 11 must not sort before 2
+            elif name.endswith("lm_head.weight") or name.endswith("embed_tokens.weight"):
+                p.copy_(affine(mod, p))
+            elif name.endswith("conv1d.weight") and p.ndim == 3:
+                seen.add("conv")
+                out[mlx] = p.detach().transpose(1, 2).clone()
+            else:
+                out[mlx] = p.detach().clone()
+        kept = ref.state_dict()
+        out.update({k.replace("model.language_model.", "language_model.model."):  # int64 hash constants
+                    b.int() if form == "tcq" and ".ngram_heads_" in k else b.clone()
+                    for k, b in ref.named_buffers() if k in kept and ".visual." not in k})
+    assert seen == {"gate_up", "down", "table", "conv"} and sum(".ngram_heads_" in k for k in out) == 2
+    save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
+    full = {**cfg, "quantization": {"bits": 4, "group_size": 32}, **({"trellis": trellis} if trellis else {})}
+    (d / "config.json").write_text(json.dumps(full))
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    if form == "table_file":  # the MPS path for the table, run on the CPU
+        made, map_file = [], er._map_table_file
+        monkeypatch.setattr(er.tempfile, "tempdir", str(tmp))
+        monkeypatch.setattr(er, "_wants_table_file", lambda *_: True)
+        monkeypatch.setattr(er.shutil, "disk_usage", lambda p: SimpleNamespace(free=1 << 40))
+        monkeypatch.setattr(er, "_map_table_file", lambda *a: made.append(list(tmp.iterdir())) or map_file(*a))
+    ids, pos = np.arange(3, 43, dtype=np.int64), np.array([5, 17, 38])
+    dtypes, set_tensor = {}, er._set_submodule_tensor
+    monkeypatch.setattr(er, "_set_submodule_tensor", lambda m, n, t, **k: dtypes.update({n: t.dtype}) or set_tensor(m, n, t, **k))
+    run, close = er.make_mlx_row_logit_fn(d, device="cpu")
+    got = run(ids, pos)
+    close()
+    assert torch.equal(got, _logits(ref, ids)[torch.from_numpy(pos)])
+    assert [t for n, t in dtypes.items() if ".ngram_heads_" in n] == [torch.int64] * 2
+
+    if form == "table_file":
+        assert made == [[]]  # used once, and even an open file has no name that a killed run could leave behind
+
+    unsure = [f"{n}.weight".replace("model.language_model.", "language_model.model.") for n, m in ref.named_modules()
+              if type(m).__name__ == "Qwen4MoeTextRMSNorm"]
+    assert len(unsure) > 5 and set(unsure) <= set(out)
+    save_file({k: v.contiguous() + (k in unsure) if v.is_floating_point() else v.contiguous() for k, v in out.items()},
+              str(d / "model.safetensors"))
+    with pytest.raises(ValueError, match="1 \\+ w"):
+        er.make_mlx_row_logit_fn(d, device="cpu")
+
+    gone = next(k for k in out if ".shards.7." in k)  # a table with a hole must be refused, not closed up
+    save_file({k: v.contiguous() for k, v in out.items() if k.rsplit(".", 1)[0] != gone.rsplit(".", 1)[0]},
+              str(d / "model.safetensors"))
+    with pytest.raises(ValueError, match="non-contiguous shard"):
+        er.make_mlx_row_logit_fn(d, device="cpu")
+
+
+@pytest.mark.parametrize("fmt, width, files", [("mlx", 8, 1), ("mlx", 9, 1), ("utq", 8, 0)])
+def test_table_file_is_for_mlx_only_and_never_left_behind(tmp_path, monkeypatch, fmt, width, files):
+    model = torch.nn.Module()
+    model.ngram_embedding = torch.nn.Embedding(6, 8, device="meta")
+    adapter = SimpleNamespace(
+        format_name=fmt, list_tensors=lambda: ["ngram_embedding.shard_0.weight", "ngram_embedding.shard_1.weight"],
+        tensor_kind=lambda k: "plain",
+        load_tensor=lambda k, **_: torch.full((3, 8 if "_0" in k else width), 1.0 + ("_1" in k), dtype=torch.bfloat16))
+    opened, open_file = [], er._open_table_file
+    monkeypatch.setattr(er.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(er, "_wants_table_file", lambda *_: True)
+    monkeypatch.setattr(er.shutil, "disk_usage", lambda p: SimpleNamespace(free=1 << 40))
+    monkeypatch.setattr(er, "_open_table_file", lambda n: opened.append(n) or open_file(n))
+    load = lambda: er._materialize_utq_adapter_into_skeleton(model, adapter, dtype=torch.bfloat16, device_map=None,
+                                                             default_device=torch.device("cpu"))
+    if width == 8:
+        load()
+        assert model.ngram_embedding.weight.tolist() == [[1.0] * 8] * 3 + [[2.0] * 8] * 3
+    else:
+        with pytest.raises(ValueError, match="does not fit"):
+            load()
+    assert len(opened) == files and not list(tmp_path.iterdir())
+
+
+def test_table_file_only_beside_mps_and_with_room(tmp_path, monkeypatch, capsys):
+    cpu, mps, big = torch.device("cpu"), torch.device("mps"), 38 << 30
+    assert er._wants_table_file(mps, cpu, big)
+    assert not (er._wants_table_file(cpu, cpu, big) or er._wants_table_file(mps, mps, big)
+                or er._wants_table_file(mps, cpu, 1 << 20))
+    monkeypatch.setattr(er.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(er.shutil, "disk_usage", lambda p: SimpleNamespace(free=40 << 30))
+    assert er._open_table_file(big) is None and not list(tmp_path.iterdir())
+    assert "keeping it in memory" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["experts.switch_glu", "switch_mlp", "experts"])
+def test_mlx_fused_tcq_experts_with_ambiguous_padding_are_refused(name):
+    """100 rows each for gate and up: padded apart or together, both give 256 stored rows."""
+    model = torch.nn.Module()
+    model.mlp = torch.nn.Module()
+    model.mlp.experts = torch.nn.Module()
+    model.mlp.experts.gate_up_proj = torch.nn.Parameter(torch.empty(2, 200, 128, device="meta"))
+    adapter = SimpleNamespace(format_name="mlx", list_tensors=lambda: [f"mlp.{name}.gate_up_proj.weight"],
+                              tensor_kind=lambda k: "tcq", load_tensor=lambda k, **_: torch.zeros(2, 256, 128))
+    with pytest.raises(ValueError, match="ambiguous"):
+        er._materialize_utq_adapter_into_skeleton(model, adapter, dtype=torch.bfloat16, device_map=None,
+                                                  default_device=torch.device("cpu"))
+
+
+@pytest.mark.parametrize("stored, shape, tcq, fits", [
+    ((256, 768), (192, 704), True, True), ((4, 256, 768), (4, 192, 704), True, True),
+    ((256, 768), (128, 704), True, False),  # a whole block too many
+    ((256, 768), (192, 704), False, False), ((3, 256, 768), (4, 192, 704), True, False),
+    ((8, 4, 1), (8, 1, 4), False, True), ((8, 1, 4), (8, 1, 4), False, True), ((8, 5, 1), (8, 1, 4), False, False),
+])
+def test_fit_mlx_tensor(stored, shape, tcq, fits):
+    t = er._fit_mlx_tensor(torch.zeros(stored), shape, tcq=tcq)
+    assert tuple(t.shape) == (shape if fits else stored)
 
 
 @pytest.mark.parametrize("fmt", [["--format", "mlx"], ["--quant-format", "mlx"],

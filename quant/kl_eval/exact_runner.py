@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -749,6 +750,48 @@ def _build_empty_utq_skeleton(
 _MLX_SWITCH_EXPERT_RE = re.compile(r"^(?P<pfx>.+\.experts)\.(?P<leaf>gate_up_proj|down_proj)$")
 
 
+# mlx-lm / mlx-vlm store these RMSNorm weights as 1 + w (transformers computes 1 + w itself), together with
+# channels-last conv1d weights. Other models with a (1 + w) norm, such as muse_glimmer, keep w.
+_MLX_SHIFTED_NORMS = frozenset({"Qwen3NextRMSNorm", "Qwen3_5RMSNorm", "Qwen3_5MoeRMSNorm"})
+# mlx-vlm keeps w in these norms, but mlx-lm and others store 1 + w, sometimes under the same names.
+_MLX_UNSURE_NORMS = frozenset({"Qwen4TextRMSNorm", "Qwen4MoeTextRMSNorm", "Qwen4ExpTextRMSNorm"})
+
+
+def _fit_mlx_tensor(t: Any, shape: tuple[int, ...], *, tcq: bool) -> Any:
+    """Bring one MLX tensor to the transformers ``shape``; a tensor that does not fit is returned unchanged.
+
+    TCQ matrices are stored padded to the next multiple of 128 and are cropped. Depthwise conv1d weights are
+    ``[C, K, 1]`` in MLX and ``[C, 1, K]`` in transformers."""
+    if tcq and t.ndim == len(shape) and t.ndim >= 2:
+        if tuple(t.shape) == (*shape[:-2], *(-(-d // 128) * 128 for d in shape[-2:])):
+            return t[..., : shape[-2], : shape[-1]].contiguous()
+    elif t.ndim == 3 and len(shape) == 3 and shape[1] == 1 and tuple(t.shape) == (shape[0], shape[2], 1):
+        return t.transpose(1, 2).contiguous()
+    return t
+
+
+def _open_table_file(nbytes: int) -> Any:
+    """Nameless temporary file for ``nbytes`` (its space is freed however the process ends); None if it has no room."""
+    if shutil.disk_usage(tempfile.gettempdir()).free < nbytes + (4 << 30):
+        print(f"[exact_runner] no room in {tempfile.gettempdir()} for a {nbytes / (1 << 30):.1f} GiB table; "
+              "keeping it in memory", file=sys.stderr)
+        return None
+    return tempfile.TemporaryFile()
+
+
+def _map_table_file(fh: Any, shape: tuple[int, ...], dtype: Any) -> Any:
+    """CPU tensor over the finished file. The OS can drop its clean pages, so it doesn't pin memory."""
+    import torch
+
+    fh.flush()
+    return torch.from_numpy(np.memmap(fh, dtype=np.uint8, mode="r+")).view(dtype).view(shape)
+
+
+def _wants_table_file(default_device: Any, target_dev: Any, nbytes: int) -> bool:
+    """Beside an MPS model, a CPU table above 1 GiB (Qwen4: 38 GiB in BF16) would take the shared memory."""
+    return getattr(default_device, "type", None) == "mps" and target_dev.type == "cpu" and nbytes > (1 << 30)
+
+
 def _utq_key_candidates(skel_key: str) -> list[str]:
     """Generate ordered UTQ logical tensor key candidates for a skeleton parameter/buffer."""
     cands: list[str] = []
@@ -1089,7 +1132,8 @@ def _materialize_utq_adapter_into_skeleton(
     """Populate a `meta` skeleton directly from a `QuantAdapter` (`dequant_ref_only`), fail-closed.
 
     ``decoder_only`` leaves vision / MTP modules unloaded (they are dropped in step 4). MLX stores vision
-    convolutions channels-last, so their shapes need not match the transformers skeleton.
+    convolutions channels-last, so their shapes need not match the transformers skeleton. The decoder tensors
+    that MLX stores in another layout go through ``_fit_mlx_tensor``.
     """
     import torch
 
@@ -1098,9 +1142,31 @@ def _materialize_utq_adapter_into_skeleton(
     split_3d_cache: dict[str, torch.Tensor] = {}
     split_3d_layer_pfx: str | None = None
     active_cpu_leaves: set[str] = set(cpu_offload_leaves or ())
+    is_mlx = getattr(adapter, "format_name", "") == "mlx"
+
+    def _load(key: str, dev: Any, shape: tuple[int, ...] | None, as_dtype: Any = dtype) -> torch.Tensor:
+        if not (is_mlx and shape):
+            return adapter.load_tensor(key, device=dev, dtype=as_dtype)
+        tcq = adapter.tensor_kind(key) == "tcq"
+        if tcq and key.endswith(".gate_up_proj.weight") and shape[-2] // 2 % 128 > 64:
+            # Padding gate and up apart or together gives the same stored shape here.
+            raise ValueError(f"{key!r}: {shape[-2] // 2} rows for each of gate and up, so the padding "
+                             "inside the fused TCQ matrix is ambiguous; store them apart")
+        return _fit_mlx_tensor(adapter.load_tensor(key, device=dev, dtype=as_dtype), shape, tcq=tcq)
+
+    # Channels-last conv1d weights show that this folder was converted, and only then the norms hold 1 + w.
+    conv1d = next((k for k in sorted(adapter_keys) if k.endswith(".conv1d.weight")), None) if is_mlx else None
+    norms_shifted = conv1d is not None and adapter.load_tensor(conv1d).shape[-1] == 1
+    if is_mlx and conv1d is None:
+        norm = next((n for n, m in model.named_modules() if type(m).__name__ in _MLX_SHIFTED_NORMS), None)
+        if norm is not None:
+            raise ValueError(f"MLX folder has no conv1d weights, so it is unknown if {norm!r} is stored as w or 1 + w")
+
     # Index row-sharded embedding tables (e.g. Qwen4 PLE: <stem>.shard_0.weight .. .shard_127.weight)
     sharded_tables: dict[str, list[tuple[int, str]]] = {}
-    _shard_rx = re.compile(r"^(?P<stem>.+)\.shard_(?P<idx>\d+)(?P<suf>\.weight)?$")
+    # mlx-vlm renames the same shards to <stem>.shards.0.weight .. .shards.127.weight.
+    _sep = r"(?:shard_|shards\.)" if is_mlx else "shard_"
+    _shard_rx = re.compile(rf"^(?P<stem>.+)\.{_sep}(?P<idx>\d+)(?P<suf>\.weight)?$")
     for ak in adapter_keys:
         sm = _shard_rx.match(ak)
         if sm is not None:
@@ -1111,12 +1177,13 @@ def _materialize_utq_adapter_into_skeleton(
         skel_key: str,
         target_dev: Any,
         meta_shape: tuple[int, ...] | None = None,
+        as_dtype: Any = dtype,
     ) -> torch.Tensor | None:
         nonlocal split_3d_layer_pfx
         for cand in _utq_key_candidates(skel_key):
             if cand in adapter_keys:
                 consumed_adapter_keys.add(cand)
-                return adapter.load_tensor(cand, device=target_dev, dtype=dtype)
+                return _load(cand, target_dev, meta_shape, as_dtype)
         for cand in _utq_key_candidates(skel_key):
             shards = sharded_tables.get(cand)
             if shards:
@@ -1127,7 +1194,10 @@ def _materialize_utq_adapter_into_skeleton(
                         f"UTQ sharded table {cand!r} has non-contiguous shard indices: {idxs[:10]!r}"
                     )
                 if meta_shape is not None and len(meta_shape) >= 1:
-                    out = torch.empty(meta_shape, device=target_dev, dtype=dtype)
+                    nbytes = math.prod(meta_shape) * itemsize
+                    on_disk = is_mlx and _wants_table_file(default_device, target_dev, nbytes)
+                    fh = _open_table_file(nbytes) if on_disk else None
+                    out = None if fh is not None else torch.empty(meta_shape, device=target_dev, dtype=dtype)
                     row_off = 0
                     for _i, sk in ordered:
                         consumed_adapter_keys.add(sk)
@@ -1138,28 +1208,40 @@ def _materialize_utq_adapter_into_skeleton(
                                 f"UTQ sharded table {cand!r} shard {sk!r} shape {tuple(part.shape)} "
                                 f"does not fit expected {meta_shape} at row offset {row_off}"
                             )
-                        out[row_off : row_off + n_r].copy_(part)
+                        if fh is not None:
+                            part.contiguous().view(torch.uint8).numpy().tofile(fh)
+                        else:
+                            out[row_off : row_off + n_r].copy_(part)
                         row_off += n_r
                         del part
                     if row_off != int(meta_shape[0]):
                         raise ValueError(
                             f"UTQ sharded table {cand!r} assembled {row_off} rows != expected {meta_shape[0]}"
                         )
+                    if fh is not None:
+                        out = _map_table_file(fh, meta_shape, dtype)
+                        fh.close()  # the mapping stays valid
                     return out
                 parts = []
                 for _i, sk in ordered:
                     consumed_adapter_keys.add(sk)
                     parts.append(adapter.load_tensor(sk, device=target_dev, dtype=dtype))
                 return torch.cat(parts, dim=0)
-        # MLX stacks experts as `experts.switch_glu.{gate,up,down}_proj` [E, out, in]; the skeleton fuses gate + up.
+        # MLX stacks experts as `experts.switch_glu.{gate,up,down}_proj` (Gemma 4) or `switch_mlp.{...}` next to
+        # where the skeleton has `experts` (Qwen4), each [E, out, in]; the skeleton fuses gate + up. TCQ builds may
+        # store the fused `gate_up_proj` (gate rows first, like the skeleton).
         m = _MLX_SWITCH_EXPERT_RE.match(skel_key)
         if m is not None:
             leaves = ("gate_proj", "up_proj") if m.group("leaf") == "gate_up_proj" else ("down_proj",)
-            for cand in _utq_key_candidates(m.group("pfx")):
-                keys = [f"{cand}.switch_glu.{leaf}.weight" for leaf in leaves]
+            pfxs = [f"{cand}.switch_glu" for cand in _utq_key_candidates(m.group("pfx"))]
+            pfxs += [f"{cand[: -len('experts')]}switch_mlp" for cand in _utq_key_candidates(m.group("pfx"))]
+            for pfx in pfxs:
+                fused = f"{pfx}.{m.group('leaf')}.weight"
+                keys = [fused] if fused in adapter_keys else [f"{pfx}.{leaf}.weight" for leaf in leaves]
                 if all(k in adapter_keys for k in keys):
                     consumed_adapter_keys.update(keys)
-                    parts = [adapter.load_tensor(k, device=target_dev, dtype=dtype) for k in keys]
+                    shape = meta_shape and (meta_shape[0], meta_shape[1] // len(keys), *meta_shape[2:])
+                    parts = [_load(k, target_dev, shape) for k in keys]
                     if len(parts) == 1:
                         return parts[0]
                     if parts[0].ndim != 3 or parts[0].shape != parts[1].shape:
@@ -1186,6 +1268,16 @@ def _materialize_utq_adapter_into_skeleton(
                         return t3[idx].to(device=target_dev).contiguous()
         return None
 
+    if is_mlx:
+        # Only the values show which one a folder has: over all these norms of Qwen4-35B-A3B, the median of the
+        # medians is 0.14 for w and 1.14 for 1 + w.
+        stored = [_find_adapter_tensor(f"{n}.weight", torch.device("cpu"), as_dtype=torch.float32)
+                  for n, m in model.named_modules() if type(m).__name__ in _MLX_UNSURE_NORMS]
+        medians = [float(t.median()) for t in stored if t is not None]
+        if medians and sorted(medians)[len(medians) // 2] > 0.6:
+            raise ValueError("this MLX folder stores the Qwen4 norm weights as 1 + w (mlx-lm layout); "
+                             "only folders that keep w (mlx-vlm layout) are supported")
+
     itemsize = int(torch.empty((), dtype=dtype).element_size())
     explicitly_loaded_params: set[str] = set()
 
@@ -1208,7 +1300,10 @@ def _materialize_utq_adapter_into_skeleton(
             leaf_mod = pname.rsplit(".", 1)[0] if "." in pname else ""
             if leaf_mod:
                 active_cpu_leaves.add(leaf_mod)
-        t = _find_adapter_tensor(pname, target_dev, meta_shape=tuple(int(x) for x in meta_p.shape))
+        shifted = (norms_shifted and type(model.get_submodule(pname.rpartition(".")[0])).__name__ in _MLX_SHIFTED_NORMS)
+        # FP32 keeps the stored value exactly after - 1 (these modules compute with ``weight.float()``).
+        t = _find_adapter_tensor(pname, target_dev, meta_shape=tuple(int(x) for x in meta_p.shape),
+                                 as_dtype=torch.float32 if shifted else dtype)
         if t is None:
             continue
         if tuple(t.shape) != tuple(meta_p.shape):
@@ -1216,6 +1311,8 @@ def _materialize_utq_adapter_into_skeleton(
                 f"UTQ weight shape mismatch for {pname!r}: adapter returned {tuple(t.shape)}, "
                 f"model expects {tuple(meta_p.shape)}"
             )
+        if shifted:
+            t = t - 1.0
         _set_submodule_tensor(model, pname, t, is_param=True)
         explicitly_loaded_params.add(pname)
 
@@ -1243,6 +1340,8 @@ def _materialize_utq_adapter_into_skeleton(
                 f"UTQ buffer shape mismatch for {bname!r}: adapter returned {tuple(t.shape)}, "
                 f"model expects {tuple(meta_b.shape)}"
             )
+        if not (t.is_floating_point() or meta_b.is_floating_point()):
+            t = t.to(meta_b.dtype)  # an int32 hash constant would overflow inside the model
         _set_submodule_tensor(model, bname, t, is_param=False, persistent=True)
 
     split_3d_cache.clear()

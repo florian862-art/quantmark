@@ -440,6 +440,22 @@ def test_p0_2_ds41_disk_size_unification_and_fail_closed_gates(tmp_path: Path) -
     glm54_over = dict(glm54_arm, mtp_excluded_gib=19.0, disk_size_gib=1404.870)
     assert any("exceeds the glm54 limit" in e for e in bl.validate_leaderboard_invariants({"arms": [glm54_over]}))
 
+    # Mistral-5-Flash MTP (8.151 GiB quantized / 21.711 GiB ceiling) + vision (1.219 GiB) reconciles cleanly
+    m5f_arm = {
+        "arm": "mistral5-flash-fitq2-3.4bpw",
+        "family_key": "mistral5-flash",
+        "trust_tier": "community",
+        "gpu_vram_gib": 147.951,
+        "ram_offload_gib": 0.0,
+        "total_footprint_gib": 147.951,
+        "disk_size_gib": 157.321,
+        "mtp_excluded_gib": 8.151,
+        "visual_excluded_gib": 1.219,
+    }
+    assert [e for e in bl.validate_leaderboard_invariants({"arms": [m5f_arm]}) if "excluded" in e or "mtp_excluded" in e] == []
+    m5f_over = dict(m5f_arm, mtp_excluded_gib=21.8, disk_size_gib=170.970)
+    assert any("exceeds the mistral5-flash limit" in e for e in bl.validate_leaderboard_invariants({"arms": [m5f_over]}))
+
     # Malformed / NaN / bool / overflow excluded aux values must fail closed (never silently bypass disk parity)
     for field, bad_val in (
         ("visual_excluded_gib", float("nan")),

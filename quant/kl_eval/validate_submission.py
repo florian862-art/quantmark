@@ -77,12 +77,14 @@ TEACHERS = {
     "gemma4-26b": ("google/gemma-4-26B-A4B-it", "4d7ae4984b7db7de8f8457170b3f1a419ee76d52", "bf16"),
     "gemma4-31b": ("google/gemma-4-31B-it", "842da3794eaa0b77d5f08bae87a17459d91ff475", "bf16"),
     "mistral5-nano": ("mistralai/NemoChonk-Nano-95B-A7B-Preview", "734979ee6f2e51b194a223139ce58b00f7a6dde2", "bf16"),
+    "mistral5-flash": ("mistralai/NemoChonk-Flash-422B-A24B-Preview", "5941d164b2d55751022d52304750b9878eafac29", "bf16"),
     "muse-glimmer-30b": ("meta-models/Muse-Glimmer-1.5-30B", "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa", "bf16"),
 }
-# Families whose official source checkpoint uses mixed FP8/FP4 weights computed in BF16.
+# Families whose official source checkpoint uses mixed FP8/FP4 or BF16/MXFP4 weights computed in BF16.
 TEACHER_ALLOWED_DTYPES: dict[str, set[str]] = {
     "ds41": {"fp8_fp4_official", "bf16"},
     "mistral5-nano": {"fp8_mxfp4_official", "bf16"},
+    "mistral5-flash": {"bf16_mxfp4_official", "bf16"},
 }
 # Families with mandatory host-RAM offload tables (PLE / Engram):
 # (table_name, min_ram_offload_gib, max_ram_offload_gib) matching FAMILY_FOOTPRINT_SPECS.
@@ -102,6 +104,7 @@ TEACHER_MTP_PARAMS: dict[str, int] = {
     "gemma4-26b": 0,
     "gemma4-31b": 0,
     "mistral5-nano": 3_300_300_288,
+    "mistral5-flash": 11_540_386_560,
     "muse-glimmer-30b": 0,
 }
 # pack_corpus: seven public fast rows per domain and fourteen extension rows.

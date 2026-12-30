@@ -370,6 +370,9 @@ def test_mtp_exclusion_is_limited_by_the_teacher():
     # GLM-5.4 BF16 MTP layer (9.95B params = 18.539 GiB; +1% ceiling = 18.724 GiB).
     assert vs.mtp_excluded_error("glm54", 18.539) == vs.mtp_excluded_error("glm54", 18.724) == ""
     assert "exceeds the glm54 limit" in vs.mtp_excluded_error("glm54", 18.8)
+    # Mistral-5-Flash BF16+MXFP4 MTP layer (11.54B params = 21.496 GiB in BF16; +1% ceiling = 21.711 GiB).
+    assert vs.mtp_excluded_error("mistral5-flash", 8.151) == vs.mtp_excluded_error("mistral5-flash", 21.711) == ""
+    assert "exceeds the mistral5-flash limit" in vs.mtp_excluded_error("mistral5-flash", 21.8)
     # No MTP in the teacher, or no known teacher: no credit.
     for fam in ("gemma4-31b", "qwen3.8"):
         assert vs.mtp_excluded_error(fam, 0.0) == vs.mtp_excluded_error(fam, None) == ""
@@ -1334,4 +1337,77 @@ def test_r4_m4_fp32_interval_uncertainty_above_1e5_residual_and_direct_sum_check
         ce._compute_intersection_tail_kl_lower_bound(
             t_small, s_small, np.array([0.05]), known_small, np.array([0.2001])
         )
+
+
+def test_mistral5_flash_family_registration(tmp_path: Path) -> None:
+    """Mistral-5-Flash-422B (mistral5-flash) registration across validator, leaderboard, card, SEO, and recipes."""
+    from quant.kl_eval import render_card as rc
+    from quant.kl_eval import seo_and_agents as seo
+
+    repo, rev, dtype = vs.TEACHERS["mistral5-flash"]
+    assert repo == "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+    assert rev == "5941d164b2d55751022d52304750b9878eafac29"
+    assert dtype == "bf16"
+    assert "bf16" in vs.TEACHER_ALLOWED_DTYPES["mistral5-flash"]
+    assert "bf16_mxfp4_official" in vs.TEACHER_ALLOWED_DTYPES["mistral5-flash"]
+    assert vs.TEACHER_MTP_PARAMS["mistral5-flash"] == 11_540_386_560
+    assert "mistral5-flash" not in vs.OFFLOADED_FAMILIES
+
+    for alias in (
+        "mistral5-flash",
+        "mistral5_flash",
+        "mistral-5-flash",
+        "mistral-5-flash-422b",
+        "nemochonk-flash",
+        "nemochonk_flash",
+        "nemochonk-flash-422b",
+        "nemochonk-flash-422b-a24b-preview",
+    ):
+        assert bl.normalize_family(alias)[0] == "mistral5-flash"
+    assert rc.FAMILY_DISPLAY["mistral5-flash"] == "Mistral-5-Flash-422B"
+    assert seo._MODEL_ALIASES["nemochonk-flash"] == "mistral5-flash"
+    assert bl.MODEL_TEACHER_INFO["mistral5-flash"]["teacher_repo"] == repo
+    assert bl.MODEL_OFFICIAL_REFS["mistral5-flash"]["vertical_ref"]["gpu_vram_gib"] == pytest.approx(231.286, abs=1e-3)
+    assert bl.MODEL_SWEET_SPOT["mistral5-flash"]["max_gpu_vram_gib"] == pytest.approx(208.16, abs=1e-2)
+    assert bl.FAMILY_FOOTPRINT_SPECS["mistral5-flash"]["decoder_params"] == 422_234_747_435
+
+    sub = reseal({
+        **{
+            k: v
+            for k, v in valid_submission().items()
+            if k not in ("gpu_vram_gib", "ram_offload_gib", "offload_note")
+        },
+        "model_family": "mistral5-flash",
+        "slug": "mistral5-flash-fitq2-wrldsuksgo2mars-3.4bpw-no-zeros",
+        "display_label": "Mistral-5-Flash-422B FITQ 2.0 3.4bpw no-zeros (ref-only, BF16 dequant)",
+        "provider": "wrldsuksgo2mars",
+        "format": "fitq2",
+        "hf_repo": "wrldsuksgo2mars/NemoChonk-Flash-422B-A24B-Preview-FITQ2-3.4bpw-no-zeros",
+        "commit_sha": "a659b4786b26c18dcf028e117ac506f8d60a574d",
+        "quant_file": "fitq_manifest.json",
+        "teacher_repo": repo,
+        "teacher_revision": rev,
+        "teacher_dtype": dtype,
+        "disk_size_gib": 157.3207,
+        "gpu_vram_gib": 147.9509,
+        "ram_offload_gib": 0.0,
+        "mtp_excluded_gib": 8.1509,
+        "visual_excluded_gib": 1.2189,
+        "effective_bpw": 3.0099,
+        "routed_bpw": 3.3997,
+    })
+    assert vs.validate_submission_dict(sub, check_hf=False) == []
+    p = tmp_path / "fitq2-3.4bpw-no-zeros.json"
+    p.write_text(json.dumps(sub), encoding="utf-8")
+    rec = bl.load_community_submission(p, public=True)
+    assert rec is not None
+    assert rec["family_key"] == "mistral5-flash"
+    assert rec["gpu_vram_gib"] == pytest.approx(147.9509, abs=1e-3)
+    assert rec["mtp_excluded_gib"] == pytest.approx(8.1509, abs=1e-3)
+    assert rec["visual_excluded_gib"] == pytest.approx(1.2189, abs=1e-3)
+    assert bl.validate_leaderboard_invariants({"arms": [rec]}) == []
+    recipes = bl._build_serving_recipes(rec)
+    assert any(r["id"] == "mistral5-flash-fitq2-card" and r["engine"] == "HuggingFace Card" for r in recipes)
+    assert not any(r["engine"] == "CuteAFD" for r in recipes)
+
 

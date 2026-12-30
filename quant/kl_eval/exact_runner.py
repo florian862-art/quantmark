@@ -165,6 +165,7 @@ def build_v1_1_submission_payload(
     mtp_excluded_gib: float | None = None,
     visual_excluded_gib: float | None = None,
     container_overhead_gib: float | None = None,
+    mlx_qwen4_norms: str | None = None,
     suite_complete: bool = False,
 ) -> dict[str, Any]:
     """Assemble and cryptographically seal a `quantmark-submission-v1.1` JSON payload."""
@@ -269,6 +270,8 @@ def build_v1_1_submission_payload(
         payload["visual_excluded_gib"] = round(float(visual_excluded_gib), 4)
     if container_overhead_gib is not None and float(container_overhead_gib) > 0.0:
         payload["container_overhead_gib"] = round(float(container_overhead_gib), 4)
+    if mlx_qwen4_norms is not None:
+        payload["mlx_qwen4_norms"] = mlx_qwen4_norms  # verify-fast loads the folder the same way
 
     payload["run_digest_sha256"] = compute_v1_1_run_digest(payload)
     return payload
@@ -753,8 +756,9 @@ _MLX_SWITCH_EXPERT_RE = re.compile(r"^(?P<pfx>.+\.experts)\.(?P<leaf>gate_up_pro
 # mlx-lm / mlx-vlm store these RMSNorm weights as 1 + w (transformers computes 1 + w itself), together with
 # channels-last conv1d weights. Other models with a (1 + w) norm, such as muse_glimmer, keep w.
 _MLX_SHIFTED_NORMS = frozenset({"Qwen3NextRMSNorm", "Qwen3_5RMSNorm", "Qwen3_5MoeRMSNorm"})
-# mlx-vlm keeps w in these norms, but mlx-lm and others store 1 + w, sometimes under the same names.
-_MLX_UNSURE_NORMS = frozenset({"Qwen4TextRMSNorm", "Qwen4MoeTextRMSNorm", "Qwen4ExpTextRMSNorm"})
+# mlx-vlm keeps w in these norms, but mlx-lm and others store 1 + w, sometimes under the same names, and nothing in
+# the folder says which. The caller has to state it (one of ``vs.MLX_QWEN4_NORM_LAYOUTS``).
+_MLX_QWEN4_NORMS = frozenset({"Qwen4TextRMSNorm", "Qwen4MoeTextRMSNorm", "Qwen4ExpTextRMSNorm"})
 
 
 def _fit_mlx_tensor(t: Any, shape: tuple[int, ...], *, tcq: bool) -> Any:
@@ -1128,12 +1132,14 @@ def _materialize_utq_adapter_into_skeleton(
     default_device: Any,
     cpu_offload_leaves: set[str] | None = None,
     decoder_only: bool = False,
+    qwen4_norms: str | None = None,
 ) -> set[str]:
     """Populate a `meta` skeleton directly from a `QuantAdapter` (`dequant_ref_only`), fail-closed.
 
     ``decoder_only`` leaves vision / MTP modules unloaded (they are dropped in step 4). MLX stores vision
     convolutions channels-last, so their shapes need not match the transformers skeleton. The decoder tensors
-    that MLX stores in another layout go through ``_fit_mlx_tensor``.
+    that MLX stores in another layout go through ``_fit_mlx_tensor``. ``qwen4_norms`` states whether an MLX folder
+    stores Qwen4 norm weights as ``w`` or ``1+w``; it is required for Qwen4 and refused for everything else.
     """
     import torch
 
@@ -1161,6 +1167,16 @@ def _materialize_utq_adapter_into_skeleton(
         norm = next((n for n, m in model.named_modules() if type(m).__name__ in _MLX_SHIFTED_NORMS), None)
         if norm is not None:
             raise ValueError(f"MLX folder has no conv1d weights, so it is unknown if {norm!r} is stored as w or 1 + w")
+    if qwen4_norms not in (None, *vs.MLX_QWEN4_NORM_LAYOUTS):
+        raise ValueError(f"qwen4_norms must be one of {vs.MLX_QWEN4_NORM_LAYOUTS}, got {qwen4_norms!r}")
+    has_qwen4_norms = is_mlx and any(type(m).__name__ in _MLX_QWEN4_NORMS for m in model.modules())
+    if has_qwen4_norms and qwen4_norms is None:
+        raise ValueError("a Qwen4 MLX folder does not say if its RMSNorm weights are stored as w (mlx-vlm) or 1 + w "
+                         "(mlx-lm); state it with --mlx-qwen4-norms w or --mlx-qwen4-norms 1+w")
+    if qwen4_norms is not None and not has_qwen4_norms:
+        raise ValueError("--mlx-qwen4-norms is only for MLX folders of Qwen4 models")
+    shifted_norms = (_MLX_SHIFTED_NORMS if norms_shifted else frozenset()) | (
+        _MLX_QWEN4_NORMS if qwen4_norms == "1+w" else frozenset())
 
     # Index row-sharded embedding tables (e.g. Qwen4 PLE: <stem>.shard_0.weight .. .shard_127.weight)
     sharded_tables: dict[str, list[tuple[int, str]]] = {}
@@ -1197,47 +1213,51 @@ def _materialize_utq_adapter_into_skeleton(
                     nbytes = math.prod(meta_shape) * itemsize
                     on_disk = is_mlx and _wants_table_file(default_device, target_dev, nbytes)
                     fh = _open_table_file(nbytes) if on_disk else None
-                    out = None if fh is not None else torch.empty(meta_shape, device=target_dev, dtype=dtype)
-                    row_off = 0
-                    for _i, sk in ordered:
-                        consumed_adapter_keys.add(sk)
-                        part = adapter.load_tensor(sk, device=target_dev, dtype=dtype)
-                        n_r = int(part.shape[0])
-                        if tuple(part.shape[1:]) != tuple(meta_shape[1:]) or row_off + n_r > int(meta_shape[0]):
+                    try:
+                        out = None if fh is not None else torch.empty(meta_shape, device=target_dev, dtype=dtype)
+                        row_off = 0
+                        for _i, sk in ordered:
+                            consumed_adapter_keys.add(sk)
+                            part = adapter.load_tensor(sk, device=target_dev, dtype=dtype)
+                            n_r = int(part.shape[0])
+                            if tuple(part.shape[1:]) != tuple(meta_shape[1:]) or row_off + n_r > int(meta_shape[0]):
+                                raise ValueError(
+                                    f"UTQ sharded table {cand!r} shard {sk!r} shape {tuple(part.shape)} "
+                                    f"does not fit expected {meta_shape} at row offset {row_off}"
+                                )
+                            if fh is not None:
+                                part.contiguous().view(torch.uint8).numpy().tofile(fh)
+                            else:
+                                out[row_off : row_off + n_r].copy_(part)
+                            row_off += n_r
+                            del part
+                        if row_off != int(meta_shape[0]):
                             raise ValueError(
-                                f"UTQ sharded table {cand!r} shard {sk!r} shape {tuple(part.shape)} "
-                                f"does not fit expected {meta_shape} at row offset {row_off}"
+                                f"UTQ sharded table {cand!r} assembled {row_off} rows != expected {meta_shape[0]}"
                             )
                         if fh is not None:
-                            part.contiguous().view(torch.uint8).numpy().tofile(fh)
-                        else:
-                            out[row_off : row_off + n_r].copy_(part)
-                        row_off += n_r
-                        del part
-                    if row_off != int(meta_shape[0]):
-                        raise ValueError(
-                            f"UTQ sharded table {cand!r} assembled {row_off} rows != expected {meta_shape[0]}"
-                        )
-                    if fh is not None:
-                        out = _map_table_file(fh, meta_shape, dtype)
-                        fh.close()  # the mapping stays valid
-                    return out
+                            out = _map_table_file(fh, meta_shape, dtype)
+                        return out
+                    finally:
+                        if fh is not None:
+                            fh.close()  # also after an error; a finished mapping stays valid
                 parts = []
                 for _i, sk in ordered:
                     consumed_adapter_keys.add(sk)
                     parts.append(adapter.load_tensor(sk, device=target_dev, dtype=dtype))
                 return torch.cat(parts, dim=0)
-        # MLX stacks experts as `experts.switch_glu.{gate,up,down}_proj` (Gemma 4) or `switch_mlp.{...}` next to
-        # where the skeleton has `experts` (Qwen4), each [E, out, in]; the skeleton fuses gate + up. TCQ builds may
-        # store the fused `gate_up_proj` (gate rows first, like the skeleton).
+        # MLX stacks experts as `experts.switch_glu.{gate,up,down}_proj` [E, out, in]; the skeleton fuses gate + up.
+        # Only MLX folders: `switch_mlp.{...}` next to where the skeleton has `experts` (Qwen4), and the fused
+        # `gate_up_proj` of TCQ builds (gate rows first, like the skeleton).
         m = _MLX_SWITCH_EXPERT_RE.match(skel_key)
         if m is not None:
             leaves = ("gate_proj", "up_proj") if m.group("leaf") == "gate_up_proj" else ("down_proj",)
             pfxs = [f"{cand}.switch_glu" for cand in _utq_key_candidates(m.group("pfx"))]
-            pfxs += [f"{cand[: -len('experts')]}switch_mlp" for cand in _utq_key_candidates(m.group("pfx"))]
+            if is_mlx:
+                pfxs += [f"{cand[: -len('experts')]}switch_mlp" for cand in _utq_key_candidates(m.group("pfx"))]
             for pfx in pfxs:
                 fused = f"{pfx}.{m.group('leaf')}.weight"
-                keys = [fused] if fused in adapter_keys else [f"{pfx}.{leaf}.weight" for leaf in leaves]
+                keys = [fused] if is_mlx and fused in adapter_keys else [f"{pfx}.{leaf}.weight" for leaf in leaves]
                 if all(k in adapter_keys for k in keys):
                     consumed_adapter_keys.update(keys)
                     shape = meta_shape and (meta_shape[0], meta_shape[1] // len(keys), *meta_shape[2:])
@@ -1268,16 +1288,6 @@ def _materialize_utq_adapter_into_skeleton(
                         return t3[idx].to(device=target_dev).contiguous()
         return None
 
-    if is_mlx:
-        # Only the values show which one a folder has: over all these norms of Qwen4-35B-A3B, the median of the
-        # medians is 0.14 for w and 1.14 for 1 + w.
-        stored = [_find_adapter_tensor(f"{n}.weight", torch.device("cpu"), as_dtype=torch.float32)
-                  for n, m in model.named_modules() if type(m).__name__ in _MLX_UNSURE_NORMS]
-        medians = [float(t.median()) for t in stored if t is not None]
-        if medians and sorted(medians)[len(medians) // 2] > 0.6:
-            raise ValueError("this MLX folder stores the Qwen4 norm weights as 1 + w (mlx-lm layout); "
-                             "only folders that keep w (mlx-vlm layout) are supported")
-
     itemsize = int(torch.empty((), dtype=dtype).element_size())
     explicitly_loaded_params: set[str] = set()
 
@@ -1300,7 +1310,7 @@ def _materialize_utq_adapter_into_skeleton(
             leaf_mod = pname.rsplit(".", 1)[0] if "." in pname else ""
             if leaf_mod:
                 active_cpu_leaves.add(leaf_mod)
-        shifted = (norms_shifted and type(model.get_submodule(pname.rpartition(".")[0])).__name__ in _MLX_SHIFTED_NORMS)
+        shifted = type(model.get_submodule(pname.rpartition(".")[0])).__name__ in shifted_norms
         # FP32 keeps the stored value exactly after - 1 (these modules compute with ``weight.float()``).
         t = _find_adapter_tensor(pname, target_dev, meta_shape=tuple(int(x) for x in meta_p.shape),
                                  as_dtype=torch.float32 if shifted else dtype)
@@ -1457,6 +1467,7 @@ def make_utq_row_logit_fn(
     _adapter: Any = None,
     _skeleton: Any = None,
     _decoder_only: bool = False,
+    _qwen4_norms: str | None = None,
 ) -> tuple[Callable[[np.ndarray, np.ndarray], Any], Callable[[], None]]:
     """Build a `dequant_ref_only` full-vocab logit callable backed by `UTQAdapter`.
 
@@ -1512,6 +1523,7 @@ def make_utq_row_logit_fn(
             default_device=default_dev,
             cpu_offload_leaves=cpu_offload_leaves,
             decoder_only=_decoder_only,
+            qwen4_norms=_qwen4_norms,
         )
     finally:
         if owns_adapter:
@@ -1568,11 +1580,13 @@ def make_mlx_row_logit_fn(
     *,
     variant: str | None = None,
     device: str = "auto",
+    qwen4_norms: str | None = None,
 ) -> tuple[Callable[[np.ndarray, np.ndarray], Any], Callable[[], None]]:
     """Build a `dequant_ref_only` full-vocab logit callable for a local MLX folder (affine or TCQ).
 
     `MLXAdapter` dequantizes every tensor into the same BF16 `transformers` skeleton the UTQ path uses,
-    so MLX itself is not needed. Vision and MTP weights are not loaded.
+    so MLX itself is not needed. Vision and MTP weights are not loaded. Qwen4 folders need ``qwen4_norms``:
+    ``"w"`` (mlx-vlm) or ``"1+w"`` (mlx-lm), the form in which their RMSNorm weights are stored.
     """
     if __package__:
         from .loaders.mlx_adapter import MLXAdapter
@@ -1582,7 +1596,8 @@ def make_mlx_row_logit_fn(
     adapter = MLXAdapter(ckpt_dir, variant=variant)
     try:
         return make_utq_row_logit_fn(
-            ckpt_dir, variant=variant, device=device, _adapter=adapter, _decoder_only=True
+            ckpt_dir, variant=variant, device=device, _adapter=adapter, _decoder_only=True,
+            _qwen4_norms=qwen4_norms,
         )
     finally:
         adapter.close()
@@ -1794,6 +1809,8 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
     ap.add_argument("--teacher-pack", type=Path, default=None, help="Local exact full_standard teacher pack dir")
     ap.add_argument("--teacher-pack-repo", default=DEFAULT_TEACHER_PACK_REPO, help="HF dataset repo for teacher packs")
     ap.add_argument("--device", default="auto", help="Device for HF/EXL3/UTQ/MLX backend (default: auto)")
+    ap.add_argument("--mlx-qwen4-norms", choices=vs.MLX_QWEN4_NORM_LAYOUTS, default=None,
+                    help="How a Qwen4 MLX folder stores its RMSNorm weights: w (mlx-vlm) or 1+w (mlx-lm); required for Qwen4 mlx")
     ap.add_argument("--n-gpu-layers", type=int, default=-1, help="GPU layers for GGUF backend (-1 = all)")
     ap.add_argument("--chunk-size", type=int, default=256, help="Token chunk size for exact full-vocab KL")
     ap.add_argument("--out", type=Path, required=True, help="Output v1.1 submission JSON path")
@@ -1810,6 +1827,9 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
     if "mlx" in (fmt_in, raw_fmt) and (args.disk_size_gib is None or args.effective_bpw is None):
         # The generic safetensors header report does not know MLX's packed uint32 weights and `.biases`.
         ap.error("MLX folders need explicit --disk-size-gib and --effective-bpw (no MLX footprint auto-measure yet)")
+
+    if args.mlx_qwen4_norms and fmt_in != "mlx":
+        ap.error("--mlx-qwen4-norms is only for --format mlx")
 
     fam_key = resolve_family_key(args.model)
     commit_sha = resolve_pinned_commit_sha(args.quant, args.commit_sha)
@@ -1957,6 +1977,7 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
         mtp_excluded_gib=mtp_excluded_gib,
         visual_excluded_gib=visual_excluded_gib,
         container_overhead_gib=container_overhead_gib,
+        mlx_qwen4_norms=args.mlx_qwen4_norms,
         suite_complete=False,
     )
     pre_errs = vs.validate_submission_dict(probe_payload, where=str(args.out), check_hf=False)
@@ -2004,7 +2025,8 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
             quant_file=args.file,
             local_path=args.local_path,
         )
-        row_fn, close_fn = make_mlx_row_logit_fn(artifact, variant=args.file or None, device=args.device)
+        row_fn, close_fn = make_mlx_row_logit_fn(artifact, variant=args.file or None, device=args.device,
+                                                 qwen4_norms=args.mlx_qwen4_norms)
     else:
         assert utq_artifact is not None and utq_adapter is not None
         try:
@@ -2056,6 +2078,7 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
         mtp_excluded_gib=mtp_excluded_gib,
         visual_excluded_gib=visual_excluded_gib,
         container_overhead_gib=container_overhead_gib,
+        mlx_qwen4_norms=args.mlx_qwen4_norms,
         suite_complete=False,
     )
     errs = vs.validate_submission_dict(payload, where=str(args.out), check_hf=False)

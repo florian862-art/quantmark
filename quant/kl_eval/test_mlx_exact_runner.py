@@ -383,7 +383,7 @@ def test_mlx_qwen4_moe_experts_and_ngram_table(tmp_path, monkeypatch, form):
     ids, pos = np.arange(3, 43, dtype=np.int64), np.array([5, 17, 38])
     dtypes, set_tensor = {}, er._set_submodule_tensor
     monkeypatch.setattr(er, "_set_submodule_tensor", lambda m, n, t, **k: dtypes.update({n: t.dtype}) or set_tensor(m, n, t, **k))
-    run, close = er.make_mlx_row_logit_fn(d, device="cpu")
+    run, close = er.make_mlx_row_logit_fn(d, device="cpu", qwen4_norms="w")
     got = run(ids, pos)
     close()
     assert torch.equal(got, _logits(ref, ids)[torch.from_numpy(pos)])
@@ -392,19 +392,65 @@ def test_mlx_qwen4_moe_experts_and_ngram_table(tmp_path, monkeypatch, form):
     if form == "table_file":
         assert made == [[]]  # used once, and even an open file has no name that a killed run could leave behind
 
-    unsure = [f"{n}.weight".replace("model.language_model.", "language_model.model.") for n, m in ref.named_modules()
-              if type(m).__name__ == "Qwen4MoeTextRMSNorm"]
-    assert len(unsure) > 5 and set(unsure) <= set(out)
-    save_file({k: v.contiguous() + (k in unsure) if v.is_floating_point() else v.contiguous() for k, v in out.items()},
-              str(d / "model.safetensors"))
-    with pytest.raises(ValueError, match="1 \\+ w"):
+    norms = [f"{n}.weight".replace("model.language_model.", "language_model.model.") for n, m in ref.named_modules()
+             if type(m).__name__ == "Qwen4MoeTextRMSNorm"]
+    assert len(norms) > 5 and set(norms) <= set(out)
+    with pytest.raises(ValueError, match="does not say if"):
         er.make_mlx_row_logit_fn(d, device="cpu")
+    save_file({k: v.contiguous().float() + 1 if k in norms else v.contiguous() for k, v in out.items()},
+              str(d / "model.safetensors"))
+    run, close = er.make_mlx_row_logit_fn(d, device="cpu", qwen4_norms="1+w")
+    assert torch.equal(run(ids, pos), got)
+    close()
 
     gone = next(k for k in out if ".shards.7." in k)  # a table with a hole must be refused, not closed up
     save_file({k: v.contiguous() for k, v in out.items() if k.rsplit(".", 1)[0] != gone.rsplit(".", 1)[0]},
               str(d / "model.safetensors"))
     with pytest.raises(ValueError, match="non-contiguous shard"):
-        er.make_mlx_row_logit_fn(d, device="cpu")
+        er.make_mlx_row_logit_fn(d, device="cpu", qwen4_norms="1+w")
+
+
+def _norm_model(cls_name, fmt, stored):
+    """One-norm skeleton, and an adapter whose folder has a converted conv1d and this stored norm weight."""
+    def init(self):
+        torch.nn.Module.__init__(self)
+        self.weight = torch.nn.Parameter(torch.empty(8, device="meta"))
+
+    model = torch.nn.Module()
+    model.norm = type(cls_name, (torch.nn.Module,), {"__init__": init})()
+    tensors = {"norm.weight": torch.full((8,), stored), "mtp.x.conv1d.weight": torch.zeros(8, 4, 1)}
+    return model, SimpleNamespace(format_name=fmt, list_tensors=lambda: list(tensors), tensor_kind=lambda k: "plain",
+                                  load_tensor=lambda k, device=None, dtype=None: tensors[k].to(dtype=dtype))
+
+
+def _materialize(model, adapter, **kw):
+    er._materialize_utq_adapter_into_skeleton(model, adapter, dtype=torch.bfloat16, device_map=None,
+                                              default_device=torch.device("cpu"), **kw)
+
+
+@pytest.mark.parametrize("cls_name", sorted(er._MLX_QWEN4_NORMS))
+@pytest.mark.parametrize("stored, layout, want", [
+    (0.5, "1+w", -0.5), (0.5, "w", 0.5),  # looks like w, can be either
+    (2.0, "w", 2.0), (2.0, "1+w", 1.0),  # looks like 1 + w, can be either
+    (0.05, "1+w", 0.05000000074505806 - 1),  # not a bf16 value, so it needs the FP32 load
+])
+def test_qwen4_norm_layout_is_stated_and_never_guessed(cls_name, stored, layout, want):
+    model, adapter = _norm_model(cls_name, "mlx", stored)
+    with pytest.raises(ValueError, match="--mlx-qwen4-norms w or --mlx-qwen4-norms 1\\+w"):
+        _materialize(model, adapter)
+    with pytest.raises(ValueError, match="must be one of"):
+        _materialize(model, adapter, qwen4_norms="guess")
+    _materialize(model, adapter, qwen4_norms=layout)
+    assert torch.equal(model.norm.weight.float(), torch.full((8,), want, dtype=torch.float32))
+
+
+@pytest.mark.parametrize("cls_name, fmt", [("Qwen3_5RMSNorm", "mlx"), ("LayerNorm", "mlx"), ("Qwen4TextRMSNorm", "utq")])
+def test_qwen4_norm_layout_is_refused_for_other_folders(cls_name, fmt):
+    model, adapter = _norm_model(cls_name, fmt, 0.5)
+    with pytest.raises(ValueError, match="only for MLX folders of Qwen4"):
+        _materialize(model, adapter, qwen4_norms="w")
+    _materialize(model, adapter)
+    assert model.norm.weight[0].item() == (-0.5 if cls_name == "Qwen3_5RMSNorm" else 0.5)  # its own rule still holds
 
 
 @pytest.mark.parametrize("fmt, width, files", [("mlx", 8, 1), ("mlx", 9, 1), ("utq", 8, 0)])
@@ -419,16 +465,63 @@ def test_table_file_is_for_mlx_only_and_never_left_behind(tmp_path, monkeypatch,
     monkeypatch.setattr(er.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(er, "_wants_table_file", lambda *_: True)
     monkeypatch.setattr(er.shutil, "disk_usage", lambda p: SimpleNamespace(free=1 << 40))
-    monkeypatch.setattr(er, "_open_table_file", lambda n: opened.append(n) or open_file(n))
+    monkeypatch.setattr(er, "_open_table_file", lambda n: opened.append(open_file(n)) or opened[-1])
     load = lambda: er._materialize_utq_adapter_into_skeleton(model, adapter, dtype=torch.bfloat16, device_map=None,
                                                              default_device=torch.device("cpu"))
     if width == 8:
         load()
         assert model.ngram_embedding.weight.tolist() == [[1.0] * 8] * 3 + [[2.0] * 8] * 3
     else:
-        with pytest.raises(ValueError, match="does not fit"):
+        with pytest.raises(ValueError, match="does not fit") as caught:
             load()
-    assert len(opened) == files and not list(tmp_path.iterdir())
+        assert caught.tb is not None  # the traceback still holds the frame, so only an explicit close can close the file
+    assert len(opened) == files and all(fh.closed for fh in opened) and not list(tmp_path.iterdir())
+
+
+def test_table_file_is_closed_when_mapping_fails(tmp_path, monkeypatch):
+    model = torch.nn.Module()
+    model.ngram_embedding = torch.nn.Embedding(6, 8, device="meta")
+    adapter = SimpleNamespace(
+        format_name="mlx", list_tensors=lambda: [f"ngram_embedding.shard_{i}.weight" for i in (0, 1)],
+        tensor_kind=lambda k: "plain", load_tensor=lambda k, **_: torch.zeros(3, 8, dtype=torch.bfloat16))
+    opened = []
+
+    def no_map(fh, *_):
+        opened.append(fh)
+        raise OSError("mmap failed")
+
+    monkeypatch.setattr(er.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(er, "_wants_table_file", lambda *_: True)
+    monkeypatch.setattr(er.shutil, "disk_usage", lambda p: SimpleNamespace(free=1 << 40))
+    monkeypatch.setattr(er, "_map_table_file", no_map)
+    with pytest.raises(OSError, match="mmap failed") as caught:
+        _materialize(model, adapter)
+    assert caught.tb is not None and [fh.closed for fh in opened] == [True]
+
+
+@pytest.mark.parametrize("name, leaves, formats", [
+    ("experts.switch_glu", ("gate_proj", "up_proj"), ("mlx", "utq")),
+    ("experts.switch_glu", ("gate_up_proj",), ("mlx",)),
+    ("switch_mlp", ("gate_proj", "up_proj"), ("mlx",)),
+    ("switch_mlp", ("gate_up_proj",), ("mlx",)),
+])
+@pytest.mark.parametrize("fmt", ["mlx", "utq"])
+def test_new_expert_names_are_for_mlx_only(name, leaves, formats, fmt):
+    """The split ``switch_glu`` names stay shared; ``switch_mlp`` and the fused name are read from MLX folders only."""
+    model = torch.nn.Module()
+    model.mlp = torch.nn.Module()
+    model.mlp.experts = torch.nn.Module()
+    model.mlp.experts.gate_up_proj = torch.nn.Parameter(torch.empty(2, 8, 4, device="meta"))
+    want = torch.arange(64, dtype=torch.bfloat16).view(2, 8, 4)
+    stored = {f"mlp.{name}.{leaf}.weight": t for leaf, t in zip(leaves, want.chunk(len(leaves), 1))}
+    adapter = SimpleNamespace(format_name=fmt, list_tensors=lambda: list(stored), tensor_kind=lambda k: "plain",
+                              load_tensor=lambda k, **_: stored[k])
+    if fmt in formats:
+        _materialize(model, adapter)
+        assert torch.equal(model.mlp.experts.gate_up_proj, want)
+    else:
+        with pytest.raises(Exception, match="gate_up_proj"):
+            _materialize(model, adapter)
 
 
 def test_table_file_only_beside_mps_and_with_room(tmp_path, monkeypatch, capsys):
@@ -483,8 +576,36 @@ def test_mlx_eval_needs_explicit_size_and_bpw(monkeypatch, capsys, fmt: list[str
     assert "--disk-size-gib and --effective-bpw" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("extra, layout", [([], None), (["--mlx-qwen4-norms", "w"], "w"), (["--mlx-qwen4-norms", "1+w"], "1+w")])
+def test_mlx_eval_passes_the_norm_layout_on(tmp_path, monkeypatch, extra, layout) -> None:
+    seen = {}
+
+    def _make_mlx(art, **kw):
+        seen.update(kw)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(er, "ensure_public_exact_teacher_pack", lambda **_: tmp_path)
+    monkeypatch.setattr(er.tp, "load_public_exact_teacher_pack", lambda _: ({}, [], None, None, None, None))
+    monkeypatch.setattr(er, "build_v1_1_submission_payload", lambda **kw: seen.update(sealed=kw["mlx_qwen4_norms"]) or {})
+    monkeypatch.setattr(er.vs, "validate_submission_dict", lambda *_, **__: [])
+    monkeypatch.setattr(er, "make_mlx_row_logit_fn", _make_mlx)
+    with pytest.raises(RuntimeError, match="stop here"):
+        er.run_exact_full_standard_cli(["--model", "muse-glimmer-30b", "--quant", "org/Model-MLX", "--format", "mlx",
+                                        "--commit-sha", "a" * 40, "--out", "unused.json", "--disk-size-gib", "1",
+                                        "--effective-bpw", "4", "--local-path", str(tmp_path), *extra])
+    assert seen["qwen4_norms"] == seen["sealed"] == layout
+
+
+def test_norm_layout_option_is_for_mlx_only(capsys) -> None:
+    with pytest.raises(SystemExit):
+        er.run_exact_full_standard_cli(["--model", "muse-glimmer-30b", "--quant", "org/M", "--format", "gguf",
+                                        "--commit-sha", "a" * 40, "--out", "unused.json", "--mlx-qwen4-norms", "w"])
+    assert "only for --format mlx" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("layout", [None, "w", "1+w"])
 @pytest.mark.parametrize("backend", ["auto", "mlx"])
-def test_verify_fast_dispatches_mlx(tmp_path: Path, monkeypatch, backend: str) -> None:
+def test_verify_fast_dispatches_mlx(tmp_path: Path, monkeypatch, backend: str, layout) -> None:
     """`verify-fast` loads an `mlx` submission with the MLX path, not the generic HF one."""
     from quant.kl_eval import verify_fast as vf
 
@@ -492,14 +613,15 @@ def test_verify_fast_dispatches_mlx(tmp_path: Path, monkeypatch, backend: str) -
     sub.write_text(json.dumps({
         "model_family": "muse-glimmer-30b", "format": "mlx", "hf_repo": "org/Model-MLX",
         "commit_sha": "a" * 40, "quant_file": "", "slug": "model-mlx",
+        **({"mlx_qwen4_norms": layout} if layout else {}),
     }), encoding="utf-8")
     seen: dict = {}
 
     def _row_fn(ids, mask):
         raise AssertionError("scoring is stubbed")
 
-    def _make_mlx(art, *, variant=None, device="auto"):
-        seen.update(art=art, variant=variant, device=device)
+    def _make_mlx(art, *, variant=None, device="auto", qwen4_norms=None):
+        seen.update(art=art, variant=variant, device=device, qwen4_norms=qwen4_norms)
         return _row_fn, lambda: seen.update(closed=True)
 
     def _verify(**kwargs):
@@ -516,3 +638,40 @@ def test_verify_fast_dispatches_mlx(tmp_path: Path, monkeypatch, backend: str) -
     assert Path(seen["art"]) == tmp_path
     assert seen["variant"] is None and seen["device"] == "cpu"
     assert seen["row_fn"] is _row_fn and seen["closed"] is True
+    assert seen["qwen4_norms"] == layout  # as the submission states it
+
+    args = [str(sub), "--local-path", str(tmp_path), "--device", "cpu", "--mlx-qwen4-norms", "1+w"]
+    if layout == "w":  # the option fills a gap, it can't contradict the submission
+        with pytest.raises(SystemExit):
+            vf.main([*args, "--backend", backend])
+    else:
+        assert vf.main([*args, "--backend", backend]) == 0 and seen["qwen4_norms"] == "1+w"
+    with pytest.raises(SystemExit):
+        vf.main([*args, "--backend", "hf"])
+
+
+def test_submission_seals_the_norm_layout() -> None:
+    """The layout decides the score, so it is part of the submission and of its digest."""
+    path = next(p for p in sorted(Path(__file__).parents[2].glob("submissions/qwen4/**/*.json"))
+                if '"row_receipts"' in p.read_text(encoding="utf-8"))
+    old = json.loads(path.read_text(encoding="utf-8"))
+    manifest = {**old, "tokenizer_fingerprint_sha256": old["tokenizer_hash"], "public_pack_sha256": old["corpus_sha256"]}
+    same = ("model_family", "slug", "display_label", "provider", "hf_repo", "commit_sha", "quant_file", "file_sha256",
+            "disk_size_gib", "runner", "hardware", "submitter", "row_receipts", "suite_complete")
+    memory = [k for k in old if k in ("gpu_vram_gib", "ram_offload_gib") or k.endswith(("_excluded_gib", "_overhead_gib"))]
+
+    def build(fmt="mlx", **kw):
+        return er.build_v1_1_submission_payload(manifest=manifest, fmt=fmt, effective_bpw=old.get("effective_bpw"),
+                                                routed_bpw=None, **{k: old[k] for k in (*same, *memory)}, **kw)
+
+    check = lambda p: er.vs.validate_submission_dict(p, where="x", check_hf=False)
+    plain = build()
+    assert check(plain) == [] and "mlx_qwen4_norms" not in plain
+    for layout in er.vs.MLX_QWEN4_NORM_LAYOUTS:
+        sealed = build(mlx_qwen4_norms=layout)
+        assert check(sealed) == [] and sealed["mlx_qwen4_norms"] == layout
+        del sealed["mlx_qwen4_norms"]
+        assert er.compute_v1_1_run_digest(sealed) != sealed["run_digest_sha256"]
+    for bad in ("1 + w", "", True, ["w"]):
+        assert any("mlx_qwen4_norms must be one of" in e for e in check(build(mlx_qwen4_norms=bad)))
+    assert any("only for format mlx" in e for e in check(build(fmt="gguf", mlx_qwen4_norms="w")))

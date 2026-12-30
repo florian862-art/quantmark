@@ -843,6 +843,8 @@ def clean_format_label(raw_fmt: str) -> str:
         return "UTQ"
     if s == "stq":
         return "STQ"
+    if s == "octn":
+        return "OCTN"
     if s in ("int4", "fractional_q4"):
         return "INT4"
     if s == "int8":
@@ -897,15 +899,15 @@ def compute_corpus_tokens_sha256(summary: dict[str, Any]) -> tuple[str, str]:
     return (full_tok_sha or fast_tok_sha), fast_tok_sha
 
 
-_MULTI_QUANT_REPO_FORMATS = frozenset({"gguf", "exlr8", "exlr8-v2", "rad", "stq"})
+_MULTI_QUANT_REPO_FORMATS = frozenset({"gguf", "exlr8", "exlr8-v2", "rad", "stq", "octn"})
 
 
 def _norm_manifest_id(raw: str, repo: str = "") -> str:
     """Quant label of a file: `Org_Model-Q6_K.gguf` in `x/Model-GGUF` and a bare `Q6_K` both give `q6_k`."""
     s = Path(str(raw or "").strip().lower()).name
-    s = re.sub(r"\.(gguf|rad)$", "", s)
+    s = re.sub(r"\.(gguf|rad|2sw)$", "", s)
     s = re.sub(r"-\d{5}-of-\d{5}$", "", s)
-    base = re.sub(r"[-_.](gguf|rad|stq)$", "", repo.strip().lower().split("/")[-1])
+    base = re.sub(r"[-_.](gguf|rad|stq|octn)$", "", repo.strip().lower().split("/")[-1])
     if base and f"{base}-" in s:
         s = s.split(f"{base}-", 1)[1]
     return s
@@ -7045,6 +7047,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       official_base: { t: "Official Upstream Base Weight", b: "Unmodified official release checkpoint and exact QuantMark reference teacher for this model family (KL = 0.00000, 100.00% fidelity by identity). Shown in Hardware Tiers and All scope whenever it fits the tier's usable VRAM and 128K context bar.", h: "Pick the Base checkpoint when your hardware fits it cleanly; pick a compressed quant when you need smaller VRAM or more context headroom." },
       fmt_awq: { t: "AWQ Format (Activation-Aware)", b: "Activation-Aware Weight Quantization (typically W4A16) that protects salient weight channels using activation statistics.", h: "Fast standard 4-bit GPU format supported by vLLM, SGLang, and TensorRT-LLM." },
       fmt_utq: { t: "UTQ Format (Unified Trellis Quantization, utq.v1)", b: "Open cross-backend 1.0-6.0 bpw trellis quantization format (Apache-2.0) running unmodified safetensors shards on both NVIDIA CUDA (vLLM) and Apple Silicon (MLX/oMLX).", h: "PLE stored as NF4, FP8, or BF16; auxiliary projections optionally INT8." },
+      fmt_octn: { t: "OCTN Format (Skootr Octane, .2sw)", b: "Variable-rate trellis quantization packaged in the .2sw format for the open-source 2stroke inference engine across AMD ROCm, Apple Silicon (Metal), and NVIDIA CUDA.", h: "Dense projections typically stay high-precision (e.g. Q8_0); offloaded PLE n-gram tables are reported separately from GPU VRAM." },
       fmt_stq: { t: "STQ Format (Trellis Quantization, PAIR1)", b: "Weight-only Hadamard-rotated trellis quantization (PAIR1 codebook) supporting mixed per-expert bitrates for NVIDIA CUDA and CPU inference.", h: "Offloaded host-RAM tables (PLE/Engram) are reported separately from GPU VRAM." },
       fmt_lamq: { t: "Quantization Format", b: "Weight compression format used to quantize this model checkpoint.", h: "Compare across formats on the Pareto chart to see which gives the best fidelity at your size budget." },
       eval_backend_dequant: {
@@ -7103,6 +7106,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       if (u === "AWQ") return "fmt_awq";
       if (u === "UTQ") return "fmt_utq";
       if (u === "STQ") return "fmt_stq";
+      if (u === "OCTN") return "fmt_octn";
       return "fmt_lamq";
     }
     function domTipKey(domKey) {

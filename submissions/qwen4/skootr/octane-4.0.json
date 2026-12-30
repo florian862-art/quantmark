@@ -1,0 +1,116 @@
+{
+  "schema_version": "quantmark-submission-v1.0",
+  "generated_at_utc": "2026-12-30T20:38:37Z",
+  "trust_tier": "community",
+  "model_family": "qwen4",
+  "teacher_repo": "Qwen/Qwen4-35B-A3B",
+  "teacher_dtype": "bf16",
+  "teacher_revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+  "tokenizer_hash": "64951ecfc385edb291abeccc9be90d1ea6cd9a04e8f056122518298127fab9ec",
+  "slice": "fast_core",
+  "suite_complete": false,
+  "scoring_mode": "topk_lower_bound",
+  "topk_k": 20,
+  "slug": "qwen4-skootr-qwen4-35b-a3b-octane-4.0.2sw",
+  "display_label": "Octane 4.0",
+  "provider": "Skootr",
+  "format": "octn",
+  "hf_repo": "SkootrAI/Qwen4-35B-A3B-Octane-4.0",
+  "commit_sha": "c18c6b1dd3e32f1b8789b896a6323aa83cb00778",
+  "quant_file": "Qwen4-35B-A3B-Octane-4.0.2sw",
+  "file_sha256": "07d6f2990465836c025498be3ed9eabe3273cb42f72048535393aa5fccc990d4",
+  "disk_size_gib": 35.7981,
+  "effective_bpw": null,
+  "routed_bpw": null,
+  "corpus_version": "kindling-kl-eval-v1",
+  "corpus_sha256": "3e14fa35f5903a6b70d92f22727b043034282597c17aa8d25d0c5c49754fe5e7",
+  "kl_mode": "topk_api_k20",
+  "runner": "2stroke_v2026.12.30_openai_api_kv_fp16",
+  "hardware": "amd-r9700-32g",
+  "submitter": "@SkootrAI",
+  "macro_all_kl": 0.038253,
+  "fidelity_pct": 96.25,
+  "top1_match_rate": 0.914301,
+  "by_domain": {
+    "agentic": {
+      "mean_kl": 0.02554,
+      "fidelity_pct": 97.48,
+      "rows": 7,
+      "scored_tokens": 3235,
+      "is_canary": false
+    },
+    "canary_legal": {
+      "mean_kl": 0.036097,
+      "fidelity_pct": 96.45,
+      "rows": 7,
+      "scored_tokens": 13358,
+      "is_canary": true
+    },
+    "canary_literary": {
+      "mean_kl": 0.037366,
+      "fidelity_pct": 96.33,
+      "rows": 7,
+      "scored_tokens": 13222,
+      "is_canary": true
+    },
+    "canary_scientific": {
+      "mean_kl": 0.029214,
+      "fidelity_pct": 97.12,
+      "rows": 7,
+      "scored_tokens": 13370,
+      "is_canary": true
+    },
+    "canary_syslogs": {
+      "mean_kl": 0.017125,
+      "fidelity_pct": 98.3,
+      "rows": 7,
+      "scored_tokens": 7234,
+      "is_canary": true
+    },
+    "code": {
+      "mean_kl": 0.025316,
+      "fidelity_pct": 97.5,
+      "rows": 7,
+      "scored_tokens": 2359,
+      "is_canary": false
+    },
+    "multilingual": {
+      "mean_kl": 0.043493,
+      "fidelity_pct": 95.74,
+      "rows": 7,
+      "scored_tokens": 4449,
+      "is_canary": false
+    },
+    "prose": {
+      "mean_kl": 0.016217,
+      "fidelity_pct": 98.39,
+      "rows": 7,
+      "scored_tokens": 5706,
+      "is_canary": false
+    },
+    "realmark_sessions": {
+      "mean_kl": 0.13256,
+      "fidelity_pct": 87.59,
+      "rows": 7,
+      "scored_tokens": 5562,
+      "is_canary": false
+    },
+    "reasoning": {
+      "mean_kl": 0.019606,
+      "fidelity_pct": 98.06,
+      "rows": 7,
+      "scored_tokens": 4248,
+      "is_canary": false
+    }
+  },
+  "gpu_vram_gib": 17.8585,
+  "ram_offload_gib": 15.4976,
+  "offload_note": "PLE n-gram table (6-bit INT6, 15.50 GiB) offloaded to host RAM",
+  "mtp_excluded_gib": 1.5876,
+  "visual_excluded_gib": 0.8318,
+  "container_overhead_gib": 0.0226,
+  "tail_bound_method": "intersection_two_bin_lumped_lower_bound",
+  "topk_coverage_rate": 0.873954,
+  "topk_mass_coverage": 0.990547,
+  "run_digest_sha256": "795c081c39143ab7cb2927a93ceaeb7b9057fdcefd1f6054579874667444f81d"
+}

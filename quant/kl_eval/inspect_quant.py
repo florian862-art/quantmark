@@ -1016,6 +1016,8 @@ def detect_quant_format(
 
     if any(f.endswith(".gguf") for f in low_files):
         return "gguf"
+    if any(f.endswith(".2sw") for f in low_files):
+        return "octn"
     if re.search(r"(?:^|[^a-z0-9])stq(?:$|[^a-z0-9])", low_name) or any(
         re.search(r"(?:^|[^a-z0-9])stq(?:$|[^a-z0-9])", f) for f in low_files
     ):
@@ -1038,6 +1040,10 @@ def detect_quant_format(
         return "int4"
     if "int8" in qmethod or "int8" in low_name:
         return "int8"
+    if re.search(r"(?:^|[^a-z0-9])octn(?:$|[^a-z0-9])", low_name) or any(
+        re.search(r"(?:^|[^a-z0-9])octn(?:$|[^a-z0-9])", f) for f in low_files
+    ):
+        return "octn"
     if all(dt in ("BF16", "F16", "F32") for dt in dtypes if dt):
         return "bf16_or_fp16"
     return "safetensors_custom"

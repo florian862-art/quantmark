@@ -339,6 +339,12 @@ def test_htr_community_format():
     assert vs.validate_submission_dict(payload) == []
 
 
+def test_octn_community_format():
+    payload = reseal(dict(valid_submission(), format="octn", slug="qwen4-skootr-octane-4.0",
+                          hf_repo="SkootrAI/Qwen4-35B-A3B-Octane-4.0", quant_file="Qwen4-35B-A3B-Octane-4.0.2sw"))
+    assert vs.validate_submission_dict(payload) == []
+
+
 def test_stq_community_format():
     payload = reseal(dict(valid_submission(), format="stq", slug="qwen4-stq-3.000bpw",
                           hf_repo="example/Qwen4-STQ", quant_file="Qwen4-STQ-3.000bpw-16GB.bin"))

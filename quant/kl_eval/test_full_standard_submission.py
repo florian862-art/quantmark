@@ -105,11 +105,16 @@ def test_full_standard_is_valid_and_receipts_must_match() -> None:
 
 
 def test_unverified_run_shows_but_stays_off_the_frontier(tmp_path: Path) -> None:
-    a = {x["slug"]: x for x in _build(tmp_path, [_sub("maker-q4", "q4.rad")])["arms"]}["maker-q4"]
+    arms = {x["slug"]: x for x in _build(tmp_path, [_sub("maker-q4", "q4.rad"), _sub("maker-q4-gguf", "q4.gguf", format="gguf")])["arms"]}
+    a = arms["maker-q4"]
     assert (a["trust_tier"], a["scoring_mode"], a["slice"]) == ("community", "exact_full_vocab", "full_standard")
     assert a["full"]["macro_all_kl"] == pytest.approx(0.01) and a["is_full_10_domain"] is True
     assert a["is_primary_ranked"] is False and a["full"]["is_pareto_vram"] is False and a["full"]["is_pareto_total"] is False
-    assert "row_receipts" not in a and "--suite full_standard" in a["repro_cmd"]
+    # Custom binary formats (e.g. rad) are not loadable by transformers --format hf, so repro_cmd is omitted
+    assert "row_receipts" not in a and "repro_cmd" not in a
+    # Supported exact_runner loaders (e.g. gguf) emit an executable --suite full_standard command
+    ag = arms["maker-q4-gguf"]
+    assert "row_receipts" not in ag and "--suite full_standard" in ag["repro_cmd"] and "--format gguf" in ag["repro_cmd"]
 
 
 def test_spot_check_promotes_to_verified_and_the_frontier(tmp_path: Path) -> None:

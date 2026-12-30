@@ -817,6 +817,8 @@ def clean_format_label(raw_fmt: str) -> str:
         return "FP8/FP4"
     if s in ("fp8-mxfp4", "fp8_mxfp4", "fp8+mxfp4"):
         return "FP8+MXFP4"
+    if s in ("bf16-mxfp4", "bf16_mxfp4", "bf16+mxfp4"):
+        return "BF16+MXFP4"
     if s.startswith("exlr8"):
         return "EXLR8"
     if "gguf" in s:
@@ -1104,18 +1106,29 @@ def build_models_index(
         model_fc_exp = int(fc_exp_vals[0]) if fc_exp_vals else None
         model_suite_complete = all(a.get("suite_complete", True) is not False for a in arms)
 
-        full_tok = _dominant_token_count([a["full"]["scored_tokens"] for a in arms if a.get("full")])
-        fast_tok = _dominant_token_count([a["fast"]["scored_tokens"] for a in arms if a.get("fast")])
-        proc_tok = _dominant_token_count([a["proc"]["scored_tokens"] for a in arms if a.get("proc")])
-
         has_complete_full = any(
             a.get("full") and a.get("suite_complete", True) is not False for a in arms
         )
+        has_verified_full = any(
+            a.get("full") and a.get("trust_tier") == "verified" for a in arms
+        )
+        full_tok = _dominant_token_count(
+            [a["full"]["scored_tokens"] for a in arms if a.get("full") and a.get("suite_complete", True) is not False]
+            if has_complete_full
+            else [a["full"]["scored_tokens"] for a in arms if a.get("full")]
+        )
+        fast_tok = _dominant_token_count([a["fast"]["scored_tokens"] for a in arms if a.get("fast")])
+        proc_tok = _dominant_token_count([a["proc"]["scored_tokens"] for a in arms if a.get("proc")])
+
         suite_parts: list[str] = []
         if full_tok is not None:
             if has_complete_full:
                 suite_parts.append(
                     f"full_release ({full_tok:,} scored tokens: ~418K 10-domain full_standard Macro KL + ~737K separate long_32k)"
+                )
+            elif has_verified_full:
+                suite_parts.append(
+                    f"public full_standard ({full_tok:,} scored tokens across 210 public 10-domain rows; independently fast-verified via verify-fast + private canary)"
                 )
             else:
                 suite_parts.append(
@@ -2268,6 +2281,9 @@ def _build_repro_cmd(
     ram_offload_gib: float | None = None,
     offload_note: str | None = None,
     mlx_qwen4_norms: str | None = None,
+    mtp_excluded_gib: float | None = None,
+    visual_excluded_gib: float | None = None,
+    container_overhead_gib: float | None = None,
 ) -> str:
     """Build an executable `quantmark eval` CLI command matching the T2 contract with `--out` and zero doubled revisions."""
     clean_repo, clean_rev = _normalize_repo_and_revision(model_id, revision, where=slug or model_id or "repro_cmd")
@@ -2282,9 +2298,12 @@ def _build_repro_cmd(
     out_path = f"submissions/{fam_part}/{prov_part}/{slug_part}.json"
 
     if slice_name == "full_standard":
-        if qfmt in ("fitq", "fitq2", "fitqp", "ftq", "exlr8", "exlr8-v2"):
+        if qfmt in ("gguf", "exl3", "mlx", "utq"):
+            loader = qfmt
+        elif qfmt in ("awq", "bf16", "fp8", "fp8-fp4", "fp8-mxfp4", "int4", "int8", "mxfp4", "nvfp4"):
+            loader = "hf"
+        else:
             return ""
-        loader = qfmt if qfmt in ("gguf", "exl3", "mlx", "utq") else "hf"
         parts = [
             "quantmark eval --suite full_standard",
             f"--model {shlex.quote(t)}",
@@ -2300,6 +2319,14 @@ def _build_repro_cmd(
         parts.append(f"--disk-size-gib {disk_size_gib:.2f}" if disk_size_gib is not None else "--disk-size-gib <disk-size-gib>")
         if gpu_vram_gib is not None and ram_offload_gib is not None:
             parts.append(f"--gpu-vram-gib {gpu_vram_gib:.2f} --ram-offload-gib {ram_offload_gib:.2f}")
+            if offload_note:
+                parts.append(f"--offload-note {shlex.quote(offload_note)}")
+        if mtp_excluded_gib is not None and mtp_excluded_gib > 0:
+            parts.append(f"--mtp-excluded-gib {mtp_excluded_gib:.3f}")
+        if visual_excluded_gib is not None and visual_excluded_gib > 0:
+            parts.append(f"--visual-excluded-gib {visual_excluded_gib:.3f}")
+        if container_overhead_gib is not None and container_overhead_gib > 0:
+            parts.append(f"--container-overhead-gib {container_overhead_gib:.3f}")
         if loader == "mlx":
             parts.append(f"--effective-bpw {effective_bpw:.3f}" if effective_bpw is not None else "--effective-bpw <effective-bpw>")
             if mlx_qwen4_norms in ("w", "1+w"):
@@ -4084,6 +4111,9 @@ def load_community_submission(
             ram_offload_gib=mem_split["ram_offload_gib"] if mem_split["vram_split_recorded"] else None,
             offload_note=mem_split["offload_note"] if mem_split["vram_split_recorded"] else None,
             mlx_qwen4_norms=str(d.get("mlx_qwen4_norms") or "").strip() or None,
+            mtp_excluded_gib=rc._opt_float(d.get("mtp_excluded_gib")),
+            visual_excluded_gib=rc._opt_float(d.get("visual_excluded_gib")),
+            container_overhead_gib=rc._opt_float(d.get("container_overhead_gib")),
         )),
         "visibility": "public",
         "is_private": False,
@@ -8527,6 +8557,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (key === "name") return dir * String(a.display_label || a.arm).localeCompare(String(b.display_label || b.arm));
         if (key === "model") return (dir * String(a.family_display || a.family_key || "").localeCompare(String(b.family_display || b.family_key || ""))) || compareRank(a, b);
         if (key === "qm") {
+          const g = rankGroup(a) - rankGroup(b);
+          if (g !== 0) return g;
           const sa = (rig && rig.budgetGib !== null)
             ? tierEvaluation(a, rig, rig.ram).score
             : (bestFitTierEval(a)?.ev.score ?? -1);
@@ -11453,7 +11485,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
                 </div>
                 ${r.summary ? `<p class="recipe-summary">${esc(r.summary)}</p>` : ""}
                 ${r.cmd ? `<div class="code-box">${esc(r.cmd)}<button class="copy-btn" type="button" data-copy="${esc(r.cmd)}">Copy</button></div>` : ""}
-                ${r.url ? `<div class="recipe-foot"><a class="recipe-ext" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${r.cmd ? "Open verified recipe &amp; setup docs" : "Open the author's page"} &#8599;</a></div>` : ""}
+                ${r.url ? `<div class="recipe-foot"><a class="recipe-ext" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${r.engine === "HuggingFace Card" ? "Open Hugging Face model card" : (r.cmd ? "Open verified recipe &amp; setup docs" : "Open the author's page")} &#8599;</a></div>` : ""}
               </div>`;
           }).join("")}</div>`
         : `<p class="note">No serving recipes listed yet for this format.</p>`;

@@ -1386,3 +1386,8 @@ def test_unverified_community_exact_only_family_seo_and_llms_disclosure(tmp_path
     # llms.txt must disclose [Community / Unverified] on the pick
     assert "Author GGUF Q4 [Community / Unverified]" in llms
     assert "`comm-only-fam-gguf-q4` [Community / Unverified]" in llms
+
+    # <noscript> summary table must also disclose [Community / Unverified]
+    best_doc = json.loads((tmp_path / "api" / "v1" / "best.json").read_text(encoding="utf-8"))
+    ns_html = saa._build_noscript_summary(best_doc)
+    assert "Author GGUF Q4 [Community / Unverified]" in ns_html

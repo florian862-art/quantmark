@@ -3354,33 +3354,41 @@ def test_unverified_exact_shared_ui_and_fitq2_recipe_fixes(tmp_path: Path) -> No
     rec_m = bl._build_serving_recipes({"family_key": "muse-glimmer-30b", "format": "fitq2", "provider": "wrldsuksgo2mars", "hf_repo": "wrldsuksgo2mars/Muse-Glimmer-1.5-30B-FITQ2-K6"})
     assert any(r["id"] == "muse-glimmer-30b-cuteafd-fitq2-card" for r in rec_m)
 
-    # 2. _build_repro_cmd for full_standard: mlx/utq native loaders, hf for standard HF quants, empty for fitq2
-    cmd_fitq2 = bl._build_repro_cmd("org/Base", "author/Base-FITQ2", "fitq2", "", slice_name="full_standard", family_key="hy41f", provider="author")
-    assert cmd_fitq2 == ""
+    # 2. _build_repro_cmd for full_standard: fail-closed allow-list (custom binary formats -> ""), native loaders, hf formats, and excluded-aux flags
+    for custom_fmt in ("fitq", "fitq2", "fitqp", "ftq", "exlr8", "exlr8-v2", "rad", "stq", "htr", "lamq", "octn"):
+        assert bl._build_repro_cmd("org/Base", "author/Base-Custom", custom_fmt, "", slice_name="full_standard", family_key="hy41f", provider="author") == ""
     cmd_mlx = bl._build_repro_cmd(
         "org/Base", "author/Base-MLX", "mlx", "", slice_name="full_standard",
         family_key="qwen4", provider="author", disk_size_gib=20.0, effective_bpw=4.125, mlx_qwen4_norms="w",
+        gpu_vram_gib=18.5, ram_offload_gib=0.0, offload_note="decoder only",
+        mtp_excluded_gib=0.45, visual_excluded_gib=1.05, container_overhead_gib=0.002,
     )
     assert "--format mlx" in cmd_mlx and "--quant-format" not in cmd_mlx
     assert "--effective-bpw 4.125" in cmd_mlx and "--mlx-qwen4-norms w" in cmd_mlx
+    assert "--offload-note 'decoder only'" in cmd_mlx
+    assert "--mtp-excluded-gib 0.450" in cmd_mlx and "--visual-excluded-gib 1.050" in cmd_mlx and "--container-overhead-gib 0.002" in cmd_mlx
     cmd_utq = bl._build_repro_cmd("org/Base", "author/Base-UTQ", "utq", "", slice_name="full_standard", family_key="qwen4", provider="author")
     assert "--format utq" in cmd_utq and "--quant-format" not in cmd_utq
     cmd_int4 = bl._build_repro_cmd("org/Base", "author/Base-GPTQ", "int4", "", slice_name="full_standard", family_key="qwen4", provider="author")
     assert "--format hf --quant-format int4" in cmd_int4
+    assert bl.clean_format_label("bf16-mxfp4") == "BF16+MXFP4"
+    assert bl.clean_format_label("bf16_mxfp4") == "BF16+MXFP4"
 
-    # 3. Rendered index.html carries JS rankGroup parity, BF16+MXFP4 badge, drawer aux weights, and full_standard repro heading
+    # 3. Rendered index.html carries JS rankGroup parity (incl. QM sort), BF16+MXFP4 badge, drawer aux weights, HF Card link label, and full_standard repro heading
     res_dir = tmp_path / "res"
     _write_arm(res_dir, "qwen4-exlr8-k4", family="qwen4", fmt="exlr8", macro_kl=0.04, effective_bpw=4.1, disk_size_gib=22.0, v1_fields=True)
     out_dir = tmp_path / "site"
     bl.build_leaderboard(res_dir, out_dir, public=True, skip_cards=True, assets_src=tmp_path / "none")
     idx_html = (out_dir / "index.html").read_text(encoding="utf-8")
     assert "if (arm.is_full_10_domain === false || arm.is_primary_ranked === false) return 2;" in idx_html
+    assert 'if (key === "qm") {\n          const g = rankGroup(a) - rankGroup(b);' in idx_html
     assert 'u === "BF16+MXFP4"' in idx_html
     assert "Excluded On-Disk Weights" in idx_html
     assert "Exact full_standard Public Teacher-Pack Scoring Command" in idx_html
     assert "arm.container_overhead_gib" in idx_html
+    assert 'r.engine === "HuggingFace Card" ? "Open Hugging Face model card"' in idx_html
 
-    # 4. Community-only full_standard family (suite_complete=False) must NOT claim full_release (~418K + ~737K long_32k)
+    # 4. Community-only full_standard family (suite_complete=False) vs fast-verified vs mixed full_release token mode
     sub_src = Path(__file__).resolve().parents[2] / "submissions" / "qwen4" / "palmfuture" / "gptq-int4.json"
     assert sub_src.exists()
     sub_dir = tmp_path / "subs"
@@ -3395,6 +3403,30 @@ def test_unverified_exact_shared_ui_and_fitq2_recipe_fixes(tmp_path: Path) -> No
     assert "independent verification pending" in mod_q4["explainer"]
     assert "full_release" not in mod_q4["explainer"]
     assert "737K separate long_32k" not in mod_q4["explainer"]
+
+    # Mixed family where community full_standard (~208K) outnumbers full_release (~418K): explainer must report 418K, not 208K
+    def _arm_stub(slug: str, tier: str, complete: bool, toks: int, kl: float) -> dict[str, Any]:
+        return {
+            "slug": slug, "arm": slug, "display_label": slug, "provider": "prov", "format_label": "GGUF",
+            "family_key": "qwen4", "family_display": "Qwen4-35B-A3B", "family_short": "Qwen4",
+            "trust_tier": tier, "suite_complete": complete, "is_primary_ranked": tier == "verified",
+            "full": {"scored_tokens": toks, "macro_all_kl": kl, "fidelity_pct": 98.0},
+        }
+
+    mixed_models = bl.build_models_index([
+        _arm_stub("a-v", "verified", True, 418000, 0.02),
+        _arm_stub("a-c1", "community", False, 208000, 0.03),
+        _arm_stub("a-c2", "community", False, 208000, 0.04),
+    ])
+    mixed_q4 = next(m for m in mixed_models if m["key"] == "qwen4")
+    assert "full_release (418,000 scored tokens:" in mixed_q4["explainer"]
+    assert "208,000" not in mixed_q4["explainer"]
+
+    # Fast-verified full_standard-only family must NOT say "independent verification pending"
+    fv_models = bl.build_models_index([_arm_stub("a-fv", "verified", False, 208766, 0.02)])
+    fv_q4 = next(m for m in fv_models if m["key"] == "qwen4")
+    assert "independently fast-verified via verify-fast + private canary" in fv_q4["explainer"]
+    assert "independent verification pending" not in fv_q4["explainer"]
 
 
 

@@ -749,7 +749,7 @@ def build_llms_txt(
         "- Discrete GPU + System RAM offload: check `best_by_vram_tier` (`gpu_vram_gib <= VRAM budget`) and verify `ram_offload_gib` fits your host RAM.",
         "- Unified memory (Apple Silicon, DGX Spark) or strict total memory cap: check `best_by_total_tier` (`total_footprint_gib <= budget`, or `gpu_vram_gib <= budget` for models with NVMe-streamed tables such as `ds41` where `offload_storage == \"nvme\"`).",
         f"- Format preference ({fmt_list_str}): check `best_by_format` or pass `--format`.",
-        "- Trust and integrity: `verified` entries use exact full-vocabulary KL (`exact_full_vocab`); `community` entries may use top-K lower bounds and are ranked separately from verified exact full-vocab picks. Always check `benchmax_status` (`OK` vs `WATCH`/`ALARM`).",
+        "- Trust and integrity: `verified` entries use exact full-vocabulary KL (`exact_full_vocab`); `community` entries include both unverified exact `full_standard` submissions awaiting independent verification and top-K lower bounds, and are ranked separately from verified exact full-vocab picks. Always check `benchmax_status` (`OK` vs `WATCH`/`ALARM`).",
         "",
         "## Active Model Families and Per-Model Endpoints",
         "",
@@ -950,13 +950,22 @@ def _build_noscript_summary(best_doc: dict[str, Any]) -> str:
     models = best_doc.get("models") or {}
     if not models:
         return ""
+    def _noscript_tag(pick: dict[str, Any] | None) -> str:
+        if not pick:
+            return ""
+        if pick.get("is_official_base") is True:
+            return " [Base]"
+        if str(pick.get("trust_tier") or "verified").lower() != "verified":
+            return " [Community / Unverified]"
+        return ""
+
     rows_html: list[str] = []
     for fk, m in models.items():
         top = (m.get("best_by_vram_tier") or {}).get("unbounded")
         pick24 = (m.get("best_by_vram_tier") or {}).get("24gb")
         if pick24 is not None:
             fit_label = (
-                f"{_esc(pick24['display_label'])} "
+                f"{_esc(pick24['display_label'])}{_noscript_tag(pick24)} "
                 f"({_fmt_fid(pick24.get('fidelity_pct'))}, {_fmt_gib(pick24.get('gpu_vram_gib'))})"
             )
         else:
@@ -966,13 +975,13 @@ def _build_noscript_summary(best_doc: dict[str, Any]) -> str:
                 tk, sp = small_rows[0]
                 t_tag = "Unbounded" if tk == "unbounded" else f"&lt;={tk.upper()}"
                 fit_label = (
-                    f"Min {t_tag}: {_esc(sp['display_label'])} "
+                    f"Min {t_tag}: {_esc(sp['display_label'])}{_noscript_tag(sp)} "
                     f"({_fmt_fid(sp.get('fidelity_pct'))}, {_fmt_gib(sp.get('gpu_vram_gib'))})"
                 )
             else:
                 fit_label = "-"
         top_label = (
-            f"{_esc(top['display_label'])} ({_fmt_fid(top.get('fidelity_pct'))}, "
+            f"{_esc(top['display_label'])}{_noscript_tag(top)} ({_fmt_fid(top.get('fidelity_pct'))}, "
             f"KL {_fmt_kl(top.get('macro_all_kl'))}, {_fmt_gib(top.get('gpu_vram_gib'))})"
             if top
             else "-"
@@ -1400,6 +1409,13 @@ def build_model_page_html(
             "</tr>"
         )
 
+    def _join_clauses(parts: list[str]) -> str:
+        if len(parts) <= 1:
+            return parts[0] if parts else ""
+        if len(parts) == 2:
+            return f"{parts[0]} and {parts[1]}"
+        return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+
     lede_text = explainer or description
     if explainer and (n_topk > 0 or n_comm_exact > 0):
         lede_parts: list[str] = []
@@ -1414,7 +1430,7 @@ def build_model_page_html(
             if n_verified_exact > 0
             else " (community submissions awaiting independent verification)."
         )
-        lede_text = f"{explainer} Includes {', '.join(lede_parts)}{lede_note}"
+        lede_text = f"{explainer} Includes {_join_clauses(lede_parts)}{lede_note}"
     active_parts: list[str] = []
     if n_verified_exact > 0 and (n_comm_exact > 0 or n_topk > 0):
         active_parts.append(f"{n_verified_exact} verified")
@@ -1450,16 +1466,27 @@ def build_model_page_html(
             "(independent verification pending; lower Macro KL is closer to the unmodified native teacher)."
         )
     else:
-        sub_parts: list[str] = []
         if n_verified_exact > 0:
-            sub_parts.append(f"{n_verified_exact} verified exact full-vocabulary KL arms ranked first")
-        if n_comm_exact > 0:
-            sub_parts.append(f"{n_comm_exact} community (unverified) exact full-vocabulary KL submissions")
-        if n_topk > 0:
-            sub_parts.append(
-                f"{n_topk} community top-K lower-bound submissions (top-K lower bounds are not directly comparable to exact full-vocabulary KL)"
+            comm_parts: list[str] = []
+            if n_comm_exact > 0:
+                comm_parts.append(f"{n_comm_exact} community (unverified) exact full-vocabulary KL submissions")
+            if n_topk > 0:
+                comm_parts.append(
+                    f"{n_topk} community top-K lower-bound submissions (top-K lower bounds are not directly comparable to exact full-vocabulary KL)"
+                )
+            all_arms_sub = (
+                f"Includes {n_verified_exact} verified exact full-vocabulary KL arms ranked first, "
+                f"followed by {_join_clauses(comm_parts)}."
             )
-        all_arms_sub = f"Includes {', followed by '.join(sub_parts)}."
+        else:
+            comm_parts = []
+            if n_comm_exact > 0:
+                comm_parts.append(f"{n_comm_exact} community (unverified) exact full-vocabulary KL submissions")
+            if n_topk > 0:
+                comm_parts.append(
+                    f"{n_topk} community top-K lower-bound submissions (top-K lower bounds are not directly comparable to exact full-vocabulary KL)"
+                )
+            all_arms_sub = f"Includes {_join_clauses(comm_parts)}."
     is_nvme_page_fn = str(model_doc.get("offload_storage") or "").strip().lower() == "nvme" or fk == "ds41"
     if is_nvme_page_fn:
         frontier_note = (
@@ -1473,13 +1500,19 @@ def build_model_page_html(
             "Total Frontier marks non-dominated arms on Total Footprint (GPU VRAM + System RAM offload) vs Macro KL."
         )
     footnote_parts = [frontier_note]
-    if n_topk > 0:
-        footnote_parts.append(
-            "Method note: Verified Exact Full-Vocab rows measure exact FP64 full-vocabulary KL divergence across "
-            "the 10-domain corpus. Community Top-K Lower Bound rows are computed from public API top-K logprobs "
-            "(KL_lower_bound <= KL_exact), are not directly comparable to exact full-vocabulary KL, and are "
-            "ranked in a separate tier below verified exact arms."
-        )
+    if n_topk > 0 or n_comm_exact > 0:
+        method_bits: list[str] = [
+            "Method note: Verified Exact Full-Vocab rows measure exact FP64 full-vocabulary KL divergence across the 10-domain corpus."
+        ]
+        if n_comm_exact > 0:
+            method_bits.append(
+                "Community exact full_standard submissions report exact full-vocabulary KL on the 210 public rows and remain ranked separately until independently verified via verify-fast + private canary."
+            )
+        if n_topk > 0:
+            method_bits.append(
+                "Community Top-K Lower Bound rows are computed from public API top-K logprobs (KL_lower_bound <= KL_exact), are not directly comparable to exact full-vocabulary KL, and are ranked in a separate tier below verified exact arms."
+            )
+        footnote_parts.append(" ".join(method_bits))
     table_footnote = " ".join(footnote_parts)
 
     sibling_links = " ".join(

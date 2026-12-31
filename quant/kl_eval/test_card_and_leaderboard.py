@@ -588,6 +588,114 @@ def test_pareto_frontier_and_delta_bpw_eq(tmp_path: Path) -> None:
     assert (out_dir / "assets" / "kindling-lockup-on-dark.svg").is_file()
 
 
+def test_pareto_log_kl_scale_switch_zoom_zero_and_quality_modes(tmp_path: Path) -> None:
+    res = tmp_path / "results"
+    site_dir = tmp_path / "site"
+    for slug, kl, size in (
+        ("qwen4-zero-kl", 0.0, 11.0),
+        ("qwen4-kl-1e4", 0.0001, 12.0),
+        ("qwen4-kl-1e3", 0.001, 14.0),
+        ("qwen4-kl-1e2", 0.01, 17.0),
+        ("qwen4-kl-1e1", 0.1, 21.0),
+    ):
+        arm_dir = _write_arm(
+            res,
+            slug,
+            macro_kl=kl,
+            effective_bpw=2.0 + size / 10,
+            disk_size_gib=size,
+            v1_fields=True,
+        )
+        summary_path = arm_dir / "scores" / "summary.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        for block in (summary["full_release"], summary["fast_core"]):
+            block["weighted_mean_kl"] = kl
+            block["macro_all_kl"] = kl
+            block["macro_core_kl"] = kl
+            block["macro_canary_kl"] = kl
+            block["macro_excl_realmark_kl"] = kl
+            block["fidelity_pct"] = 100 * math.exp(-kl)
+            block["fidelity_excl_realmark_pct"] = 100 * math.exp(-kl)
+            block["nkl"] = kl / 0.945
+            for domain in block["by_domain"].values():
+                domain["mean_kl"] = kl
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+
+    bl.build_leaderboard(
+        results_dir=res,
+        out_dir=site_dir,
+        public=True,
+        skip_cards=True,
+        assets_src=tmp_path / "none",
+    )
+    sync_api = pytest.importorskip("playwright.sync_api")
+    srv = _serve_dir(site_dir)
+    port = srv.server_address[1]
+    try:
+        with sync_api.sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 900})
+                page.route("**/analytics.adaptdigitalsolutions.com/**", lambda route: route.abort())
+                page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="networkidle", timeout=20000)
+                svg = page.locator("#pareto-svg")
+                assert page.locator('[data-ymetric="log_kl"]').count() == 1
+                assert svg.get_attribute("data-y-scale") == "linear"
+                assert page.locator('#pareto-svg line[data-ref="top"]').count() == 1
+
+                page.locator('[data-ymetric="log_kl"]').click()
+                assert page.locator('[data-ymetric="log_kl"]').get_attribute("aria-pressed") == "true"
+                assert svg.get_attribute("data-y-scale") == "log"
+                assert page.locator('#pareto-svg line[data-ref="top"]').count() == 0
+                assert page.locator('#pareto-svg [data-slug="qwen4-zero-kl"]').count() == 0
+                raw_svg = svg.inner_html()
+                assert "NaN" not in raw_svg and "Infinity" not in raw_svg
+                labels = page.eval_on_selector_all("#pareto-svg text", "els => els.map(el => el.textContent)")
+                assert any("e-" in label or "0.00" in label for label in labels), labels
+
+                positions = page.eval_on_selector_all(
+                    "#pareto-svg .p-dot",
+                    "els => Object.fromEntries(els.map(el => [el.dataset.slug, Number(el.getAttribute('cy'))]))",
+                )
+                y1, y2, y3, y4 = (positions[f"qwen4-kl-1e{i}"] for i in (4, 3, 2, 1))
+                assert abs((y2 - y1) - (y3 - y2)) < 2.0, positions
+                assert abs((y3 - y2) - (y4 - y3)) < 2.0, positions
+
+                page.locator("#mobile-filters-btn").click()
+                page.locator('#quality-group [data-qmode="nkl"]').click()
+                assert any("Log NKL %" in label for label in page.locator("#pareto-svg text").all_text_contents())
+                assert "NaN" not in svg.inner_html() and "Infinity" not in svg.inner_html()
+                page.locator('#quality-group [data-qmode="excl_rm"]').click()
+                assert any("Log Macro KL excl. RealMark" in label for label in page.locator("#pareto-svg text").all_text_contents())
+                assert "NaN" not in svg.inner_html() and "Infinity" not in svg.inner_html()
+
+                page.locator('[data-ymetric="fidelity"]').click()
+                assert svg.get_attribute("data-y-scale") == "linear"
+                assert page.locator('#pareto-svg line[data-ref="top"]').count() == 1
+                assert page.locator('#pareto-svg [data-slug="qwen4-zero-kl"]').count() == 1
+
+                page.locator('[data-ymetric="log_kl"]').click()
+                page.locator("#pareto-zoom-in").click()
+                assert svg.get_attribute("data-zoom") != "1.00"
+                x_before_pan = svg.get_attribute("data-xmin")
+                box = svg.bounding_box()
+                assert box is not None
+                start_x = box["x"] + box["width"] / 2
+                start_y = box["y"] + box["height"] / 2
+                page.mouse.move(start_x, start_y)
+                page.mouse.down()
+                page.mouse.move(start_x + 30, start_y + 20, steps=4)
+                page.mouse.up()
+                assert svg.get_attribute("data-xmin") != x_before_pan
+                page.locator("#pareto-zoom-reset").click()
+                assert svg.get_attribute("data-zoom") == "1.00"
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_leaderboard_html_open_minimal_ui_and_hygiene(tmp_path: Path) -> None:
     html_text = bl.build_index_html(public=True)
     # Kindling AI branding matching BusinessMark's dark editorial design system

@@ -1391,3 +1391,11 @@ def test_unverified_community_exact_only_family_seo_and_llms_disclosure(tmp_path
     best_doc = json.loads((tmp_path / "api" / "v1" / "best.json").read_text(encoding="utf-8"))
     ns_html = saa._build_noscript_summary(best_doc)
     assert "Author GGUF Q4 [Community / Unverified]" in ns_html
+
+
+def test_cascade3_30b_aliases() -> None:
+    """Nemotron-Cascade-3-30B-A3B aliases resolve in the agent CLI without claiming other Cascade sizes."""
+    for alias in ("cascade3-30b", "cascade3_30b", "cascade-3-30b", "nemotron-cascade-3-30b", "nemotron-labs-cascade-3-30b-a3b"):
+        assert saa._MODEL_ALIASES[alias] == "cascade3-30b"
+    assert "cascade" not in saa._MODEL_ALIASES
+    assert "cascade-3" not in saa._MODEL_ALIASES

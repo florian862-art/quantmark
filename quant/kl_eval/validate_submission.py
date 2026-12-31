@@ -52,6 +52,7 @@ RETIRED_PACK_SHA256 = {
     "9db44516fbd800d37d7b9ef3bc057e4925fd5867ceb1747753971768b276fc24": "gemma4-26b",
     "7cb5cb6bf74b83af908884d1eba4e1137ad24ba41df712ffda233a10e42eb3b9": "gemma4-31b",
     "cf4af1da6f2e892e27b8edb098f4396ba60ceecc5afdff6b3a5290f8bdb87135": "mistral5-nano",
+    "1a34784e92676548a3e1a821784c355d0dea313ce006ac27a0ef2156ec7ba7a3": "mistral5-nano",
 }
 RETIRED_PACK_REASON = {
     "mistral5-nano": "wrong wide-residual [e, 0, 0] init instead of official [e, e, e]",

@@ -5496,6 +5496,44 @@ ac('trackPageview');
       color: var(--amber); font-family: var(--font-mono); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
 
+    /* Strength Sort Bar (Overall / Code / Agent / Long / Reason / Prose / Worst Floor) */
+    .strength-bar {
+      display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap;
+      padding-top: 8px; border-top: 1px solid var(--line);
+    }
+    .strength-label {
+      font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase;
+      letter-spacing: 0.07em; white-space: nowrap; flex-shrink: 0;
+    }
+    .strength-pills {
+      display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 100%;
+      background: var(--surface-0); padding: 3px; border-radius: 9px; border: 1px solid var(--line);
+    }
+    .strength-btn {
+      border: 0; background: transparent; padding: 4px 10px; border-radius: 6px;
+      font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; transition: all 0.14s; white-space: nowrap;
+    }
+    .strength-btn:hover { color: var(--paper); }
+    .strength-btn.active { background: var(--ember); color: var(--ink); box-shadow: 0 2px 10px -3px rgba(255, 107, 26, 0.55); }
+    .strength-btn.is-worst.active {
+      background: linear-gradient(135deg, #FFC24A 0%, #FF6B1A 100%);
+      color: var(--ink); font-weight: 700;
+      box-shadow: 0 2px 12px -2px rgba(255, 194, 74, 0.55);
+    }
+    .strength-hint {
+      margin-left: auto; font-size: 11.5px; color: var(--muted); line-height: 1.35;
+    }
+    .strength-hint strong { color: var(--amber); font-weight: 600; }
+    .dom-bar.dom-focus {
+      outline: 1.5px solid var(--amber); outline-offset: 1px; opacity: 1 !important;
+      box-shadow: 0 0 6px rgba(255, 194, 74, 0.55);
+    }
+    .dom-bar.dom-dim { opacity: 0.34; }
+    @media (max-width: 720px) {
+      .strength-hint { margin-left: 0; width: 100%; }
+      .strength-btn { padding: 4px 8px; font-size: 11.5px; }
+    }
+
     /* Scope Bar (Sweet Spot vs All) above Pareto Chart + Table */
     .scope-bar {
       display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap;
@@ -6693,7 +6731,7 @@ __PRIVATE_BANNER__
             <label class="mobile-sort-label" for="mobile-sort">Sort by</label>
             <select class="mobile-sort-select" id="mobile-sort" aria-label="Sort quants">
               <option value="qm">QuantMark Score</option>
-              <option value="kl">Overall Fidelity / KL</option>
+              <option value="kl" id="mobile-sort-kl-opt">Overall Fidelity / KL</option>
               <option value="size">Size (GiB)</option>
               <option value="model">Model Family</option>
               <option value="cvar">Tail Risk (CVaR-5%)</option>
@@ -6704,6 +6742,19 @@ __PRIVATE_BANNER__
             </select>
             <button class="mobile-sort-dir" id="mobile-sort-dir" type="button" title="Toggle sort direction">ASC ▲</button>
           </div>
+        </div>
+        <div class="strength-bar" id="strength-bar">
+          <span class="strength-label" data-tip="strength_sort">Strength</span>
+          <div class="strength-pills" id="strength-group" role="group" aria-label="Sort by workload strength">
+            <button class="strength-btn active" type="button" data-strength="overall" aria-pressed="true">Overall</button>
+            <button class="strength-btn" type="button" data-strength="code" aria-pressed="false">Code</button>
+            <button class="strength-btn" type="button" data-strength="agent" aria-pressed="false">Agent</button>
+            <button class="strength-btn" type="button" data-strength="long" aria-pressed="false">Long</button>
+            <button class="strength-btn" type="button" data-strength="reason" aria-pressed="false">Reason</button>
+            <button class="strength-btn" type="button" data-strength="prose" aria-pressed="false">Prose</button>
+            <button class="strength-btn is-worst" type="button" data-strength="worst" aria-pressed="false">Worst Floor</button>
+          </div>
+          <span class="strength-hint" id="strength-hint" aria-live="polite"></span>
         </div>
         <div class="hw-row" id="hw-preset-bar">
           <span class="hw-label">Fits my machine:</span>
@@ -7417,6 +7468,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         t: "Grouped Hardware-Capacity Lists",
         b: "Ranks qualifying quants separately for each GPU / Spark size (8 GB, 12 GB, 16 GB, 24 GB, 32 GB, 48 GB, 64 GB, 96 GB, DGX Spark 128 GB, etc.) using real usable capacity and the 128K minimum context bar. Colors match the shaded bands on the Pareto chart above.",
         h: "Switch to All Quants anytime to view all sizes together in one table."
+      },
+      strength_sort: {
+        t: "Sort by Workload Strength",
+        b: "Re-rank quants and update the Pareto Y-axis for a specific workload slice using QuantMark's 10-domain breakdown: Overall (10-domain Macro KL), Code, Agent (worst of Agentic & RealMark), Long (32K / 8K+ long context), Reason (math & logic CoT), Prose, or Worst-Domain Floor (weakest of all 10 domains, exposing lopsided calibration).",
+        h: "Arms without a 32K Long measurement stay visible and sort cleanly below measured arms under Long."
       }
     };
     function fmtTipKey(fmtLabel) {
@@ -7461,13 +7517,135 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     const state = {
       browseMode: "model", hwBrowsePreset: "1x32", hwModelsSelected: new Set(),
       model: null, hwPreset: "any", customVram: null, customRam: null, unified: false, sizeMode: "vram",
-      qualityMode: "macro", scopeMode: "sweet",
+      qualityMode: "macro", scopeMode: "sweet", strengthMode: "overall",
       rankMode: "qmscore", layoutMode: "grouped", tierExpanded: new Set(), tierOpenOverrides: new Map(),
       search: "", format: "ALL", makers: null, approx: false, commFrontier: false, tier: "ALL", /* approx: plot top-K lower-bound runs; commFrontier: dashed gold overlay across Verified + Community exact runs; makers: null = all, else a Set of provider names */
       view: "split", xMetric: "vram", yMetric: "fidelity", sortKey: "kl", sortDir: "asc", showAll: false,
       activeSlug: null, drawerTab: "domains", compareSlug: null, comboItems: [], comboActive: -1,
       pinnedSlugs: new Set(),
     };
+    const STRENGTH_META = {
+      overall: { label: "Overall", colLabel: "Fidelity / KL", colSub: "128K+ qualifiers", chartLabel: "Quality", hint: "" },
+      code:    { label: "Code", colLabel: "Code Fidelity / KL", colSub: "CODE slice", chartLabel: "Code Quality", hint: "Ranking by <strong>Code</strong> fidelity (source code, diffs, SQL)." },
+      agent:   { label: "Agent", colLabel: "Agent Fidelity / KL", colSub: "Agentic / RealMark", chartLabel: "Agent Quality", hint: "Ranking by <strong>Agent</strong> fidelity (worst of Agentic tool use & RealMark sessions)." },
+      long:    { label: "Long", colLabel: "Long 32K / KL", colSub: "32K / 8K+ ctx", chartLabel: "Long 32K Quality", hint: "Ranking by <strong>32K Long-Context</strong> fidelity (unmeasured arms sort cleanly below)." },
+      reason:  { label: "Reason", colLabel: "Reason Fidelity / KL", colSub: "Reasoning CoT", chartLabel: "Reasoning Quality", hint: "Ranking by <strong>Reasoning</strong> fidelity (math, STEM, and logic chains)." },
+      prose:   { label: "Prose", colLabel: "Prose Fidelity / KL", colSub: "Prose domain", chartLabel: "Prose Quality", hint: "Ranking by <strong>Prose</strong> fidelity." },
+      worst:   { label: "Worst Floor", colLabel: "Worst Floor / KL", colSub: "Weakest of 10 domains", chartLabel: "Worst-Domain Floor", hint: "Ranking by <strong>Worst-Domain Floor</strong> (highest KL across all 10 domains; exposes uneven calibration)." },
+    };
+    function strengthMeta(mode = state.strengthMode) {
+      return STRENGTH_META[mode] || STRENGTH_META.overall;
+    }
+    function pillKlFromSlice(s, pillKey) {
+      if (!s) return null;
+      const pills = s.use_case_pills;
+      if (Array.isArray(pills)) {
+        const hit = pills.find(p => p && String(p.key || "").toUpperCase() === pillKey);
+        if (hit && isNum(hit.mean_kl)) {
+          const kl = Number(hit.mean_kl);
+          const fid = isNum(hit.fidelity_pct) ? Number(hit.fidelity_pct) : (100.0 * Math.exp(-kl));
+          return { kl, fid };
+        }
+      } else if (pills && typeof pills === "object") {
+        const hit = pills[pillKey];
+        if (hit && isNum(hit.mean_kl)) {
+          const kl = Number(hit.mean_kl);
+          const fid = isNum(hit.fidelity_pct) ? Number(hit.fidelity_pct) : (100.0 * Math.exp(-kl));
+          return { kl, fid };
+        }
+      }
+      return null;
+    }
+    function domKlFromSlice(s, domKey) {
+      const d = s && s.by_domain && s.by_domain[domKey];
+      return (d && isNum(d.mean_kl)) ? Number(d.mean_kl) : null;
+    }
+    function strengthMetric(arm, mode = state.strengthMode) {
+      const m = STRENGTH_META[mode] ? mode : "overall";
+      const meta = STRENGTH_META[m];
+      const s = arm ? primarySlice(arm) : null;
+      if (!s) return { mode: m, label: meta.label, kl: null, fid: null, worstDomainKey: null, worstDomainLabel: "", missing: true };
+      if (m === "overall") {
+        const kl = qualityKlVal(s);
+        const fid = qualityFidVal(s);
+        return { mode: m, label: meta.label, kl, fid, worstDomainKey: null, worstDomainLabel: "", missing: kl === null };
+      }
+      if (m === "code") {
+        const p = pillKlFromSlice(s, "CODE");
+        const kl = p ? p.kl : domKlFromSlice(s, "code");
+        const fid = p ? p.fid : (kl !== null ? 100.0 * Math.exp(-kl) : null);
+        return { mode: m, label: meta.label, kl, fid, worstDomainKey: "code", worstDomainLabel: "Code", missing: kl === null };
+      }
+      if (m === "agent") {
+        const p = pillKlFromSlice(s, "AGENT");
+        if (p) return { mode: m, label: meta.label, kl: p.kl, fid: p.fid, worstDomainKey: null, worstDomainLabel: "Agent", missing: false };
+        const vals = [domKlFromSlice(s, "agentic"), domKlFromSlice(s, "realmark_sessions")].filter(v => v !== null);
+        const kl = vals.length ? Math.max(...vals) : null;
+        const fid = kl !== null ? 100.0 * Math.exp(-kl) : null;
+        return { mode: m, label: meta.label, kl, fid, worstDomainKey: null, worstDomainLabel: "Agent", missing: kl === null };
+      }
+      if (m === "long") {
+        const p = pillKlFromSlice(s, "LONG");
+        if (p) return { mode: m, label: meta.label, kl: p.kl, fid: p.fid, worstDomainKey: null, worstDomainLabel: "Long 32K", missing: false };
+        const l32 = isNum(s.long_32k_kl) ? Number(s.long_32k_kl) : null;
+        const p8k = (s.by_pos_bucket && s.by_pos_bucket["8192_plus"] && isNum(s.by_pos_bucket["8192_plus"].mean_kl))
+          ? Number(s.by_pos_bucket["8192_plus"].mean_kl) : null;
+        const vals = [l32, p8k].filter(v => v !== null);
+        const kl = vals.length ? Math.max(...vals) : null;
+        const fid = kl !== null ? 100.0 * Math.exp(-kl) : null;
+        return { mode: m, label: meta.label, kl, fid, worstDomainKey: null, worstDomainLabel: "Long 32K", missing: kl === null };
+      }
+      if (m === "reason") {
+        const p = pillKlFromSlice(s, "REASON");
+        const kl = p ? p.kl : domKlFromSlice(s, "reasoning");
+        const fid = p ? p.fid : (kl !== null ? 100.0 * Math.exp(-kl) : null);
+        return { mode: m, label: meta.label, kl, fid, worstDomainKey: "reasoning", worstDomainLabel: "Reasoning", missing: kl === null };
+      }
+      if (m === "prose") {
+        const p = pillKlFromSlice(s, "PROSE");
+        const kl = p ? p.kl : domKlFromSlice(s, "prose");
+        const fid = p ? p.fid : (kl !== null ? 100.0 * Math.exp(-kl) : null);
+        return { mode: m, label: meta.label, kl, fid, worstDomainKey: "prose", worstDomainLabel: "Prose", missing: kl === null };
+      }
+      /* worst: Worst-Domain Floor across all measured by_domain entries */
+      const byDom = s.by_domain && typeof s.by_domain === "object" ? s.by_domain : null;
+      if (!byDom) return { mode: m, label: meta.label, kl: null, fid: null, worstDomainKey: null, worstDomainLabel: "", missing: true };
+      const keys = [...DOMAIN_ORDER, ...Object.keys(byDom).filter(k => !DOMAIN_ORDER.includes(k))];
+      let worstKl = -1;
+      let worstKey = null;
+      let worstLbl = "";
+      for (const dk of keys) {
+        const dv = byDom[dk];
+        if (!dv || !isNum(dv.mean_kl)) continue;
+        const v = Number(dv.mean_kl);
+        if (v > worstKl) {
+          worstKl = v;
+          worstKey = dk;
+          worstLbl = DOMAIN_LABELS[dk] || dv.label || dk;
+        }
+      }
+      if (worstKey === null) return { mode: m, label: meta.label, kl: null, fid: null, worstDomainKey: null, worstDomainLabel: "", missing: true };
+      if (arm.is_official_base === true && worstKl <= 1e-12) {
+        return { mode: m, label: meta.label, kl: 0.0, fid: 100.0, worstDomainKey: null, worstDomainLabel: "Identity", missing: false };
+      }
+      return {
+        mode: m,
+        label: meta.label,
+        kl: worstKl,
+        fid: 100.0 * Math.exp(-worstKl),
+        worstDomainKey: worstKey,
+        worstDomainLabel: worstLbl,
+        missing: false,
+      };
+    }
+    function activeQualityKl(arm, s) {
+      if (state.strengthMode !== "overall") return strengthMetric(arm, state.strengthMode).kl;
+      return qualityKlVal(s);
+    }
+    function activeQualityFid(arm, s) {
+      if (state.strengthMode !== "overall") return strengthMetric(arm, state.strengthMode).fid;
+      return qualityFidVal(s);
+    }
     function modelKvSpec(familyKey) {
       const meta = modelMetaByKey(familyKey);
       if (meta && meta.kv_spec && typeof meta.kv_spec === "object") return meta.kv_spec;
@@ -7560,6 +7738,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const fid = sl ? qualityFidVal(sl) : null;
       const rawFid = (sl && isNum(sl.fidelity_pct)) ? Number(sl.fidelity_pct) : null;
       const qFit = fid !== null ? Math.max(0, Math.min(1, (fid - FID_FLOOR_PCT) / (100.0 - FID_FLOOR_PCT))) : 0;
+      const st = strengthMetric(arm, state.strengthMode);
+      const strengthQFit = (st && isNum(st.fid)) ? Math.max(0, Math.min(1, (Number(st.fid) - FID_FLOOR_PCT) / (100.0 - FID_FLOOR_PCT))) : null;
       let ctxOk = false;
       let cFit = 0;
       if (maxCtx !== null) {
@@ -7592,13 +7772,18 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       );
       const qualifies = fitsBudgetAndCtx && (effectiveScope === "all" ? (fid !== null) : (fidOk || isBelowFloorFallback));
       const score = (ctxOk && hostOk && qFit > 0) ? (100.0 * qFit * cFit * hFit) : 0.0;
+      const strengthScore = strengthQFit === null
+        ? null
+        : ((ctxOk && hostOk && strengthQFit > 0) ? (100.0 * strengthQFit * cFit * hFit) : 0.0);
+      const displayScore = state.strengthMode === "overall" ? score : strengthScore;
       let reason = "";
       if (freeGib <= 0) reason = `Weights exceed usable ${budgetGib.toFixed(1)} GiB budget by ${Math.abs(freeGib).toFixed(2)} GiB`;
       else if (!ctxOk && maxCtx !== null) reason = `Est. ${fmtCtxTokens(maxCtx)} ctx (below 128K minimum)`;
       else if (!hostOk) reason = `Needs ${m.ram.toFixed(1)} GiB host RAM (exceeds ${hostClassGb} GB system profile)`;
       else if (!fidOk) reason = `Fidelity ${fid !== null ? fid.toFixed(1) : "?"}% is below 80% floor`;
       return {
-        qualifies, isBelowFloorFallback, reason, score, maxCtx, freeGib, kv128Gib, qFit, cFit, hFit,
+        qualifies, isBelowFloorFallback, reason, score, strengthScore, displayScore, strength: st, strengthQFit,
+        maxCtx, freeGib, kv128Gib, qFit, cFit, hFit,
         hostUsableGib, hostClassGb, kvSource: kv.source || "unknown", kvLabel: kv.source_label || "",
       };
     }
@@ -7677,7 +7862,19 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         items.sort((x, y) => {
           const g = rankGroup(x.arm) - rankGroup(y.arm);
           if (g !== 0) return g;
-          if (state.rankMode === "qmscore") {
+          if (state.strengthMode !== "overall") {
+            const xHas = Boolean(x.ev.strength && isNum(x.ev.strength.kl));
+            const yHas = Boolean(y.ev.strength && isNum(y.ev.strength.kl));
+            if (xHas !== yHas) return xHas ? -1 : 1;
+            if (state.rankMode === "qmscore" && xHas && yHas) {
+              const ds = (y.ev.strengthScore ?? -1) - (x.ev.strengthScore ?? -1);
+              if (Math.abs(ds) > 1e-6) return ds;
+            }
+            if (xHas && yHas) {
+              const dkl = x.ev.strength.kl - y.ev.strength.kl;
+              if (Math.abs(dkl) > 1e-9) return dkl;
+            }
+          } else if (state.rankMode === "qmscore") {
             const ds = y.ev.score - x.ev.score;
             if (Math.abs(ds) > 1e-6) return ds;
           }
@@ -7762,8 +7959,17 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         rowWrapped = false,
       } = opts;
       const s = primarySlice(arm);
-      const fid = s ? qualityFidVal(s) : null;
-      const kl = s ? qualityKlVal(s) : null;
+      const st = ev.strength || strengthMetric(arm, state.strengthMode);
+      const useStrength = state.strengthMode !== "overall";
+      const stMeta = strengthMeta(state.strengthMode);
+      const fid = useStrength ? st.fid : (s ? qualityFidVal(s) : null);
+      const kl = useStrength ? st.kl : (s ? qualityKlVal(s) : null);
+      const dispQFit = useStrength ? (ev.strengthQFit ?? 0) : ev.qFit;
+      const dispScore = useStrength ? ev.strengthScore : ev.score;
+      const dispScoreTxt = isNum(dispScore) ? Number(dispScore).toFixed(1) : "-";
+      const stContextLbl = useStrength
+        ? (state.strengthMode === "worst" && st.worstDomainLabel ? `Worst Floor (${st.worstDomainLabel})` : stMeta.label)
+        : "Overall";
       const kv = modelKvSpec(arm.family_key);
       const ctxFull = Math.min(
         (isNum(kv.native_max_ctx) && Number(kv.native_max_ctx) > CTX_ZERO_ANCHOR) ? Number(kv.native_max_ctx) : CTX_FULL_ANCHOR,
@@ -7773,21 +7979,29 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const nvme = isNvmeStreamedOffload(arm);
       const m = memOf(arm);
       const titleTxt = (rankIdx !== null && tierLabel && !isBestFitFallback)
-        ? `Why #${rankIdx + 1} on ${tierLabel}?`
+        ? `Why #${rankIdx + 1} on ${tierLabel}?${useStrength ? ` (${stMeta.label})` : ""}`
         : (tierLabel
-          ? `Why this QuantMark Score? (${isBestFitFallback ? "best fit: " : ""}${tierLabel})`
+          ? `Why this QuantMark Score? (${isBestFitFallback ? "best fit: " : ""}${tierLabel}${useStrength ? ` · ${stMeta.label}` : ""})`
           : "How QuantMark Score works");
       let summaryTxt = "";
-      if (ev.isBelowFloorFallback && tierLabel) {
+      if (useStrength && st.missing) {
+        summaryTxt = `No ${stMeta.label} measurement is recorded for this quant, so it sorts below measured quants under ${stMeta.label} strength. Its 10-domain QuantMark Score on ${tierLabel || "this tier"} is ${ev.score.toFixed(1)} / 100.`;
+      } else if (ev.isBelowFloorFallback && tierLabel) {
         const rawFid = (s && isNum(s.fidelity_pct)) ? Number(s.fidelity_pct) : fid;
         const mLbl = modelShortName(arm) || "model";
         summaryTxt = `Shown on ${tierLabel} because no >= 80% ${mLbl} quant fits this tier at 128K context. 10-domain fidelity is ${rawFid !== null ? rawFid.toFixed(2) + "%" : "-"} (just below the 80% Sweet Spot floor); QualityFit = ${ev.qFit.toFixed(3)} and QuantMark Score is ${ev.score.toFixed(1)} / 100.`;
       } else if (isQmRanked && rankIdx !== null && totalInGroup && tierLabel && !isBestFitFallback) {
-        summaryTxt = `Ranked #${rankIdx + 1} of ${totalInGroup} qualifying quants on ${tierLabel} by QuantMark Score (${ev.score.toFixed(1)} / 100), balancing fidelity, context headroom (>= 128K min), and host RAM fit.`;
+        summaryTxt = useStrength
+          ? `Ranked #${rankIdx + 1} of ${totalInGroup} qualifying quants on ${tierLabel} by ${stContextLbl} QuantMark Score (${dispScoreTxt} / 100), balancing ${stContextLbl} fidelity (${fid !== null ? fid.toFixed(2) + "%" : "-"}), context headroom (>= 128K min), and host RAM fit.`
+          : `Ranked #${rankIdx + 1} of ${totalInGroup} qualifying quants on ${tierLabel} by QuantMark Score (${ev.score.toFixed(1)} / 100), balancing fidelity, context headroom (>= 128K min), and host RAM fit.`;
       } else if (!isQmRanked && rankIdx !== null && totalInGroup && tierLabel && !isBestFitFallback) {
-        summaryTxt = `Ranked #${rankIdx + 1} of ${totalInGroup} qualifying quants on ${tierLabel} by Pure KL (${fid !== null ? fid.toFixed(2) + "%" : "-"} fidelity, ${kl !== null ? kl.toFixed(5) : "-"} KL). Its QuantMark Score on this tier is ${ev.score.toFixed(1)} / 100.`;
+        summaryTxt = useStrength
+          ? `Ranked #${rankIdx + 1} of ${totalInGroup} qualifying quants on ${tierLabel} by ${stContextLbl} KL (${fid !== null ? fid.toFixed(2) + "%" : "-"} fidelity, ${kl !== null ? kl.toFixed(5) : "-"} KL). Its ${stContextLbl} QuantMark Score on this tier is ${dispScoreTxt} / 100.`
+          : `Ranked #${rankIdx + 1} of ${totalInGroup} qualifying quants on ${tierLabel} by Pure KL (${fid !== null ? fid.toFixed(2) + "%" : "-"} fidelity, ${kl !== null ? kl.toFixed(5) : "-"} KL). Its QuantMark Score on this tier is ${ev.score.toFixed(1)} / 100.`;
       } else {
-        summaryTxt = `QuantMark Score is ${ev.score.toFixed(1)} / 100 on ${tierLabel || "this hardware tier"}, balancing fidelity, >= 128K context headroom, and host RAM fit.`;
+        summaryTxt = useStrength
+          ? `${stContextLbl} QuantMark Score is ${dispScoreTxt} / 100 on ${tierLabel || "this hardware tier"}, balancing ${stContextLbl} fidelity, >= 128K context headroom, and host RAM fit.`
+          : `QuantMark Score is ${ev.score.toFixed(1)} / 100 on ${tierLabel || "this hardware tier"}, balancing fidelity, >= 128K context headroom, and host RAM fit.`;
       }
       const ctxZeroLbl = fmtCtxTokens(CTX_ZERO_ANCHOR);
       const ctxMinFit = Math.max(0, Math.min(1, Math.log2(MIN_CTX_TOKENS / CTX_ZERO_ANCHOR) / Math.max(1e-9, Math.log2(ctxFull / CTX_ZERO_ANCHOR)))).toFixed(2);
@@ -7816,13 +8030,13 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           </div>
           <p class="qm-why-summary">${esc(summaryTxt)}</p>
           <div class="qm-why-formula">
-            <div>QM Score = 100 &times; QualityFit &times; ContextFit &times; HostFit</div>
-            <div>= 100 &times; ${ev.qFit.toFixed(3)} &times; ${ev.cFit.toFixed(3)} &times; ${ev.hFit.toFixed(2)} = <strong>${ev.score.toFixed(1)}</strong> / 100</div>
+            <div>QM Score${useStrength ? ` (${esc(stContextLbl)})` : ""} = 100 &times; QualityFit &times; ContextFit &times; HostFit</div>
+            <div>= 100 &times; ${dispQFit.toFixed(3)} &times; ${ev.cFit.toFixed(3)} &times; ${ev.hFit.toFixed(2)} = <strong>${esc(dispScoreTxt)}</strong> / 100</div>
           </div>
           <div class="qm-why-terms">
             <div class="qm-why-term">
-              <div class="qm-why-term-k">QualityFit = ${ev.qFit.toFixed(3)}</div>
-              <div class="qm-why-term-v">(Fidelity - 80%) / 20%. This quant: ${fid !== null ? fid.toFixed(2) + "%" : "-"} (80% floor = 0.00, 100% = 1.00).</div>
+              <div class="qm-why-term-k">QualityFit${useStrength ? ` (${esc(stMeta.label)})` : ""} = ${dispQFit.toFixed(3)}</div>
+              <div class="qm-why-term-v">(Fidelity - 80%) / 20%. ${useStrength ? `${esc(stContextLbl)}: ` : "This quant: "}${fid !== null ? fid.toFixed(2) + "%" : "-"} (80% floor = 0.00, 100% = 1.00).</div>
             </div>
             <div class="qm-why-term">
               <div class="qm-why-term-k">ContextFit = ${ev.cFit.toFixed(3)}</div>
@@ -8172,9 +8386,9 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     let _frontierCacheMap = null;
     function computeActiveFrontierMap(useFullScope = false) {
       const scopeTag = (!useFullScope && state.scopeMode === "sweet") ? "sweet" : "all";
-      if (state.qualityMode === "macro" && scopeTag === "all") return null;
+      if (state.qualityMode === "macro" && state.strengthMode === "overall" && scopeTag === "all") return null;
       const arms = (RAW && RAW.arms) || [];
-      const key = `${state.sizeMode}|${state.qualityMode}|${scopeTag}|${arms.length}`;
+      const key = `${state.sizeMode}|${state.qualityMode}|${state.strengthMode}|${scopeTag}|${arms.length}`;
       if (_frontierCacheKey === key && _frontierCacheMap) return _frontierCacheMap;
       const out = new Map();
       const groups = new Map();
@@ -8182,7 +8396,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (a.is_primary_ranked === false || (a.scoring_mode || "exact_full_vocab") !== "exact_full_vocab") continue;
         if (scopeTag === "sweet" && !inSweetSpot(a)) continue;
         const s = primarySlice(a);
-        const qv = qualityKlVal(s);
+        const qv = activeQualityKl(a, s);
         if (!s || !isNum(qv)) continue;
         const gKey = `${a.family_key}|${a.scoring_mode || "exact_full_vocab"}|${a.is_full_10_domain !== false}`;
         if (!groups.has(gKey)) groups.set(gKey, []);
@@ -8229,7 +8443,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     function isParetoActive(arm, s, useFullScope = false) {
       if (!s) return false;
       const scopeTag = (!useFullScope && state.scopeMode === "sweet") ? "sweet" : "all";
-      if ((state.qualityMode !== "macro" || scopeTag === "sweet") && arm && arm.slug) {
+      if ((state.qualityMode !== "macro" || state.strengthMode !== "overall" || scopeTag === "sweet") && arm && arm.slug) {
         const fmap = computeActiveFrontierMap(useFullScope);
         const hit = fmap && fmap.get(arm.slug);
         return Boolean(hit && hit.isPareto);
@@ -8244,7 +8458,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     function activeDeltaBpw(arm, s, useFullScope = false) {
       if (!s) return null;
       const scopeTag = (!useFullScope && state.scopeMode === "sweet") ? "sweet" : "all";
-      if ((state.qualityMode !== "macro" || scopeTag === "sweet") && arm && arm.slug) {
+      if ((state.qualityMode !== "macro" || state.strengthMode !== "overall" || scopeTag === "sweet") && arm && arm.slug) {
         const fmap = computeActiveFrontierMap(useFullScope);
         const hit = fmap && fmap.get(arm.slug);
         return (hit && isNum(hit.deltaBpw)) ? Number(hit.deltaBpw) : null;
@@ -8260,7 +8474,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     function activeRefBpw(arm, s, useFullScope = false) {
       if (!s) return null;
       const scopeTag = (!useFullScope && state.scopeMode === "sweet") ? "sweet" : "all";
-      if ((state.qualityMode !== "macro" || scopeTag === "sweet") && arm && arm.slug) {
+      if ((state.qualityMode !== "macro" || state.strengthMode !== "overall" || scopeTag === "sweet") && arm && arm.slug) {
         const fmap = computeActiveFrontierMap(useFullScope);
         const hit = fmap && fmap.get(arm.slug);
         return (hit && isNum(hit.refBpw)) ? Number(hit.refBpw) : null;
@@ -8529,7 +8743,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (isNum(s.benchmax_did_pct)) return Number(s.benchmax_did_pct);
         return isNum(s.benchmax_ratio) ? (Number(s.benchmax_ratio) - 1.0) * 100.0 : null;
       }
-      return qualityKlVal(s);
+      return activeQualityKl(a, s);
     }
     function posDecayPct(s) {
       const pb = s && s.by_pos_bucket;
@@ -8809,22 +9023,39 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (key === "qm") {
           const g = rankGroup(a) - rankGroup(b);
           if (g !== 0) return g;
-          const sa = (rig && rig.budgetGib !== null)
-            ? tierEvaluation(a, rig, rig.ram).score
-            : (bestFitTierEval(a)?.ev.score ?? -1);
-          const sb = (rig && rig.budgetGib !== null)
-            ? tierEvaluation(b, rig, rig.ram).score
-            : (bestFitTierEval(b)?.ev.score ?? -1);
+          const ea = (rig && rig.budgetGib !== null) ? tierEvaluation(a, rig, rig.ram) : (bestFitTierEval(a)?.ev || null);
+          const eb = (rig && rig.budgetGib !== null) ? tierEvaluation(b, rig, rig.ram) : (bestFitTierEval(b)?.ev || null);
+          const sa = (ea && isNum(ea.displayScore)) ? Number(ea.displayScore) : null;
+          const sb = (eb && isNum(eb.displayScore)) ? Number(eb.displayScore) : null;
+          if (sa === null && sb === null) {
+            const ka = metricVal(a, "kl"), kb = metricVal(b, "kl");
+            if (ka === null && kb === null) return compareRank(a, b);
+            if (ka === null) return 1;
+            if (kb === null) return -1;
+            return (ka - kb) || compareRank(a, b);
+          }
+          if (sa === null) return 1;
+          if (sb === null) return -1;
           if (Math.abs(sb - sa) > 1e-6) return dir * (sb - sa);
+          const ka = metricVal(a, "kl"), kb = metricVal(b, "kl");
+          if (ka !== null && kb !== null && Math.abs(ka - kb) > 1e-9) return dir * (ka - kb);
           return compareRank(a, b);
         }
         if (key === "kl") {
           const g = rankGroup(a) - rankGroup(b);
           if (g !== 0) return g;
+          if (state.strengthMode !== "overall") {
+            const ka = metricVal(a, "kl"), kb = metricVal(b, "kl");
+            if (ka === null && kb === null) return compareRank(a, b);
+            if (ka === null) return 1;
+            if (kb === null) return -1;
+          }
           if (state.rankMode === "qmscore" && rig && rig.budgetGib !== null) {
-            const sa = tierEvaluation(a, rig, rig.ram).score;
-            const sb = tierEvaluation(b, rig, rig.ram).score;
-            if (Math.abs(sb - sa) > 1e-6) return dir * (sb - sa);
+            const ea = tierEvaluation(a, rig, rig.ram);
+            const eb = tierEvaluation(b, rig, rig.ram);
+            const sa = isNum(ea.displayScore) ? Number(ea.displayScore) : null;
+            const sb = isNum(eb.displayScore) ? Number(eb.displayScore) : null;
+            if (sa !== null && sb !== null && Math.abs(sb - sa) > 1e-6) return dir * (sb - sa);
           }
         }
         const va = metricVal(a, key), vb = metricVal(b, key);
@@ -8964,6 +9195,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       return (state.scopeMode === "all" ? "&scope=all" : "")
         + (state.rankMode === "kl" ? "&rank=kl" : "")
         + (state.layoutMode === "flat" ? "&layout=flat" : "")
+        + (state.strengthMode !== "overall" ? `&strength=${encodeURIComponent(state.strengthMode)}` : "")
         + (state.commFrontier ? "&comm_frontier=1" : "")
         + (state.approx ? "&approx=1" : "")
         + (state.makers && state.makers.size ? `&makers=${[...state.makers].map(enc).join(",")}` : "");
@@ -9542,12 +9774,29 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     }
 
     /* ---------- Leaderboard table + mobile cards ---------- */
-    function domainMiniVisual(slice) {
+    function domainMiniVisual(slice, arm = null) {
       if (!slice || !slice.by_domain) return '<span class="cell-na">-</span>';
       const vals = DOMAIN_ORDER
         .filter(d => slice.by_domain[d])
         .map(d => ({ key: d, canary: DOMAIN_ORDER.indexOf(d) >= CORE_COUNT, ...slice.by_domain[d] }));
       if (!vals.length) return '<span class="cell-na">-</span>';
+      const focusKeys = (() => {
+        const sm = state.strengthMode;
+        if (sm === "code") return new Set(["code"]);
+        if (sm === "agent") return new Set(["agentic", "realmark_sessions"]);
+        if (sm === "reason") return new Set(["reasoning"]);
+        if (sm === "prose") return new Set(["prose"]);
+        if (sm === "worst") {
+          const st = arm ? strengthMetric(arm, "worst") : null;
+          if (st && st.worstDomainKey) return new Set([st.worstDomainKey]);
+          let wk = null, wv = -1;
+          vals.forEach(v => {
+            if (isNum(v.mean_kl) && Number(v.mean_kl) > wv) { wv = Number(v.mean_kl); wk = v.key; }
+          });
+          return wk ? new Set([wk]) : null;
+        }
+        return null;
+      })();
       const fids = vals.map(v => v.fidelity_pct).filter(isNum).map(Number);
       let bars = "";
       let sepDone = false;
@@ -9559,7 +9808,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const fid = Number(v.fidelity_pct || 0);
         const h = Math.max(3, Math.min(18, Math.round(((fid - 70) / 30) * 18)));
         const tip = `${v.label || DOMAIN_LABELS[v.key] || v.key}${v.canary ? " (held-out)" : ""}: ${fmtFid(v.fidelity_pct)} (KL ${fmtNum(v.mean_kl, 4)})`;
-        bars += `<span class="dom-bar${v.canary ? " canary" : ""}" style="height:${h}px;background:${domColor(v.mean_kl)}" title="${esc(tip)}"></span>`;
+        const focusCls = focusKeys ? (focusKeys.has(v.key) ? " dom-focus" : " dom-dim") : "";
+        bars += `<span class="dom-bar${v.canary ? " canary" : ""}${focusCls}" style="height:${h}px;background:${domColor(v.mean_kl)}" title="${esc(tip)}"></span>`;
       });
       const range = fids.length ? `${Math.min(...fids).toFixed(1)}-${Math.max(...fids).toFixed(1)}%` : "-";
       return `
@@ -9683,6 +9933,12 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
     function syncLayoutAndRankUi() {
       setSegActive("#rank-mode-group [data-rankmode]", "rankmode", state.rankMode);
       setSegActive("#layout-group [data-layout]", "layout", state.layoutMode);
+      setSegActive("#strength-group [data-strength]", "strength", state.strengthMode);
+      const stMeta = strengthMeta(state.strengthMode);
+      const sh = document.getElementById("strength-hint");
+      if (sh) sh.innerHTML = stMeta.hint || "";
+      const msKl = document.getElementById("mobile-sort-kl-opt");
+      if (msKl) msKl.textContent = state.strengthMode === "overall" ? "Overall Fidelity / KL" : stMeta.colLabel;
       const lg = document.getElementById("layout-group");
       if (lg) lg.hidden = isHardwareMode() || state.hwPreset !== "any" || state.customVram !== null;
     }
@@ -9715,8 +9971,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const kv128 = kv128GibForFamily(fk);
       const tiers = activeTiersForModel(fk, rows, fallbackRows);
       const isQm = state.rankMode === "qmscore";
-      const scoreColLabel = isQm ? "QuantMark Score" : "Fidelity / KL";
-      const scoreColSub = isQm ? "Quality x Ctx x Host" : "128K+ qualifiers";
+      const useStrength = state.strengthMode !== "overall";
+      const stMeta = strengthMeta(state.strengthMode);
+      const scoreColLabel = isQm ? "QuantMark Score" : stMeta.colLabel;
+      const scoreColSub = isQm ? "Quality x Ctx x Host" : stMeta.colSub;
 
       if (!tiers.length) {
         groupedEl.innerHTML = `<div class="empty-state"><h3>No qualifying quants in current tiers</h3><div>All matching quants exceed standard hardware budgets with 128K context. Switch to All Quants or All scope to inspect every quant.</div></div>`;
@@ -9760,10 +10018,15 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           ? `Usable <strong>${tier.budgetGib.toFixed(1)} GiB</strong> · Max <strong>&le; ${maxW128.toFixed(1)} GiB</strong> weights @ 128K · ${esc(ramInfo)}`
           : `Usable <strong>${tier.budgetGib.toFixed(1)} GiB</strong> · ${esc(ramInfo)}`;
         const topItem = items[0] || null;
+        const topSt = topItem ? (topItem.ev.strength || strengthMetric(topItem.arm, state.strengthMode)) : null;
         const topMetricTxt = topItem
           ? (topItem.ev.isBelowFloorFallback
             ? `${fmtFid(primarySlice(topItem.arm)?.fidelity_pct)} (<80%)`
-            : (isQm ? `QM ${topItem.ev.score.toFixed(1)}` : fmtFid(primarySlice(topItem.arm)?.fidelity_pct)))
+            : (isQm
+              ? (isNum(topItem.ev.displayScore) ? `QM ${Number(topItem.ev.displayScore).toFixed(1)}` : "-")
+              : (useStrength
+                ? (topSt && !topSt.missing ? `${stMeta.label} ${fmtFid(topSt.fid)}` : "-")
+                : fmtFid(primarySlice(topItem.arm)?.fidelity_pct))))
           : "";
         const topPickHtml = topItem
           ? `<span class="hw-group-pick">#1 ${esc(paretoShortLabel(topItem.arm, 22))} · ${topMetricTxt}${topItem.ev.maxCtx !== null ? ` · ${fmtCtxTokens(topItem.ev.maxCtx)}` : ""}</span>`
@@ -9807,8 +10070,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
             const maxCvar = Math.max(0, ...visible.map(x => metricVal(x.arm, "cvar") ?? 0));
             const deskRows = visible.map(({ arm: a, ev }, idx) => {
               const s = primarySlice(a);
+              const st = ev.strength || strengthMetric(a, state.strengthMode);
               const { size, bpw, memTip } = sizeStrings(a);
-              const scCls = s ? fmtScoreClass(s.macro_all_kl) : "";
+              const scCls = useStrength
+                ? (st && !st.missing ? fmtScoreClass(st.kl) : "")
+                : (s ? fmtScoreClass(s.macro_all_kl) : "");
               const topCls = idx === 0 ? "top-1" : (idx === 1 ? "top-2" : (idx === 2 ? "top-3" : ""));
               const isPinned = state.pinnedSlugs.has(a.slug);
               const pinLabel = `Pin ${a.display_label || a.arm} onto the Pareto chart`;
@@ -9820,16 +10086,29 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
               const hfLink = hfHref
                 ? `<a class="repo-pill" href="${esc(hfHref)}" target="_blank" rel="noopener noreferrer" title="Open ${esc(a.hf_repo || "quant")} on Hugging Face">HF &#8599;</a>`
                 : "";
-              const fidTxt = s ? (state.qualityMode === "excl_rm" ? fmtFid(exclRmFid(s)) : fmtFid(s.fidelity_pct)) : "-";
-              const klTxt = s ? `${fmtNum(qualityKlVal(s), 5)} KL` : "-";
+              const fidTxt = useStrength
+                ? (st && !st.missing ? fmtFid(st.fid) : "-")
+                : (s ? (state.qualityMode === "excl_rm" ? fmtFid(exclRmFid(s)) : fmtFid(s.fidelity_pct)) : "-");
+              const worstTag = (state.strengthMode === "worst" && st && !st.missing && st.worstDomainLabel && st.worstDomainLabel !== "Identity")
+                ? ` · ${st.worstDomainLabel}` : "";
+              const klTxt = useStrength
+                ? (st && !st.missing ? `${fmtNum(st.kl, 5)} KL${worstTag}` : "Not measured")
+                : (s ? `${fmtNum(qualityKlVal(s), 5)} KL` : "-");
+              const fidCellTip = (useStrength && s)
+                ? ` title="${esc(`Overall 10-domain: ${fmtFid(s.fidelity_pct)} (${fmtNum(s.macro_all_kl, 5)} KL)`)}"`
+                : "";
               const deskWhyId = `qm-why-grp-${tier.slug}-${idx}`;
-              const qmTip = `QuantMark Score ${ev.score.toFixed(1)} = 100 * QualityFit(${ev.qFit.toFixed(3)}) * ContextFit(${ev.cFit.toFixed(3)}) * HostFit(${ev.hFit.toFixed(2)})`;
+              const dispSc = ev.displayScore;
+              const dispQ = useStrength ? (ev.strengthQFit ?? 0) : ev.qFit;
+              const qmTip = isNum(dispSc)
+                ? `QuantMark Score${useStrength ? ` (${stMeta.label})` : ""} ${Number(dispSc).toFixed(1)} = 100 * QualityFit(${dispQ.toFixed(3)}) * ContextFit(${ev.cFit.toFixed(3)}) * HostFit(${ev.hFit.toFixed(2)})`
+                : `No ${stMeta.label} measurement recorded for this quant`;
               const qmCellHtml = `
                 <div class="qm-score-row">
-                  <span class="qm-score-main" title="${esc(qmTip)}">${ev.score.toFixed(1)}</span>
+                  <span class="${isNum(dispSc) ? "qm-score-main" : "cell-na"}" title="${esc(qmTip)}">${isNum(dispSc) ? Number(dispSc).toFixed(1) : "-"}</span>
                   <button class="qm-why-btn" type="button" data-why-toggle="${esc(deskWhyId)}" aria-expanded="false" aria-controls="${esc(deskWhyId)}" aria-label="Why is this ranked here?" title="Why is this ranked here?">?</button>
                 </div>
-                <div class="score-sub">/ 100</div>`;
+                <div class="score-sub">${isNum(dispSc) ? "/ 100" : "N/A"}</div>`;
               const fidCellHtml = `<div class="score-main ${scCls}">${esc(fidTxt)}</div><div class="score-sub">${esc(klTxt)}</div>`;
               const nvmeRow = isNvmeStreamedOffload(a);
               const vramMain = (tier.kind === "unified" && !nvmeRow) ? `${memOf(a).total.toFixed(1)} GiB total` : `${memOf(a).vram.toFixed(1)} GiB VRAM`;
@@ -9860,8 +10139,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
                   </td>
                   <td class="right">${ctxCellHtml(ev)}</td>
                   <td class="right">${qmCellHtml}</td>
-                  <td class="right">${fidCellHtml}</td>
-                  <td>${domainMiniVisual(s)}</td>
+                  <td class="right"${fidCellTip}>${fidCellHtml}</td>
+                  <td>${domainMiniVisual(s, a)}</td>
                   <td class="right">${cvarHtml}</td>
                   <td class="center">${bmCellHtml(s)}</td>
                   <td class="center">
@@ -9878,21 +10157,32 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
 
             const mobCards = visible.map(({ arm: a, ev }, idx) => {
               const s = primarySlice(a);
-              const scCls = s ? fmtScoreClass(s.macro_all_kl) : "";
+              const stM = ev.strength || strengthMetric(a, state.strengthMode);
+              const scCls = useStrength
+                ? (stM && !stM.missing ? fmtScoreClass(stM.kl) : "")
+                : (s ? fmtScoreClass(s.macro_all_kl) : "");
               const isPinned = state.pinnedSlugs.has(a.slug);
               const pinLabel = `Pin ${a.display_label || a.arm} onto the Pareto chart`;
               const mHfHref = a.hf_direct_url || a.hf_repo_url || "";
               const mHfLink = mHfHref ? `<a class="repo-pill" href="${esc(mHfHref)}" target="_blank" rel="noopener noreferrer">HF &#8599;</a>` : "";
-              const fidTxt = s ? fmtFid(s.fidelity_pct) : "-";
-              const klTxt = s ? `${fmtNum(s.macro_all_kl, 5)} KL` : "-";
+              const fidTxt = useStrength
+                ? (stM && !stM.missing ? fmtFid(stM.fid) : "-")
+                : (s ? fmtFid(s.fidelity_pct) : "-");
+              const worstMobTag = (state.strengthMode === "worst" && stM && !stM.missing && stM.worstDomainLabel && stM.worstDomainLabel !== "Identity")
+                ? ` · ${stM.worstDomainLabel}` : "";
+              const klTxt = useStrength
+                ? (stM && !stM.missing ? `${fmtNum(stM.kl, 5)} KL${worstMobTag}` : "Not measured")
+                : (s ? `${fmtNum(s.macro_all_kl, 5)} KL` : "-");
               const cvar = metricVal(a, "cvar");
               const cvarMobTxt = cvar === null ? (isNulledLegacyCvar(s) ? "Excl." : "-") : fmtKl(cvar);
               const st = s ? (s.benchmax_status || "N/A") : "N/A";
               const m = memOf(a);
               const mobWhyId = `qm-why-mob-${tier.slug}-${idx}`;
+              const dispScMob = ev.displayScore;
+              const mobMetricLbl = useStrength ? stMeta.label : "Fidelity";
               const fourthStatHtml = isQm
-                ? `<div class="m-stat"><div class="m-stat-label">Fidelity</div><div class="m-stat-val ${scCls}">${esc(fidTxt)}</div></div>`
-                : `<div class="m-stat"><div class="m-stat-label">QM Score</div><div class="m-stat-val">${ev.score.toFixed(1)}</div></div>`;
+                ? `<div class="m-stat"><div class="m-stat-label">${esc(mobMetricLbl)}</div><div class="m-stat-val ${scCls}">${esc(fidTxt)}</div>${worstMobTag ? `<div class="m-stat-sub">${esc(stM.worstDomainLabel)}</div>` : ""}</div>`
+                : `<div class="m-stat"><div class="m-stat-label">QM Score</div><div class="m-stat-val">${isNum(dispScMob) ? Number(dispScMob).toFixed(1) : "-"}</div></div>`;
               return `
                 <article class="m-card${isPinned ? " row-pinned" : ""}" data-slug="${esc(a.slug)}" tabindex="0" style="border-left:3px solid ${tier.color}">
                   <div class="m-card-head">
@@ -9911,10 +10201,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
                     </div>
                     <div class="m-score-box">
                       <div class="qm-score-row">
-                        <span class="${isQm ? "qm-score-main" : `m-score-num ${scCls}`}">${isQm ? ev.score.toFixed(1) : esc(fidTxt)}</span>
+                        <span class="${isQm ? (isNum(dispScMob) ? "qm-score-main" : "cell-na") : `m-score-num ${scCls}`}">${isQm ? (isNum(dispScMob) ? Number(dispScMob).toFixed(1) : "-") : esc(fidTxt)}</span>
                         <button class="qm-why-btn" type="button" data-why-toggle="${esc(mobWhyId)}" aria-expanded="false" aria-controls="${esc(mobWhyId)}" aria-label="Why is this ranked here?" title="Why is this ranked here?">?</button>
                       </div>
-                      <div class="m-score-sub">${isQm ? "QM / 100" : esc(klTxt)}</div>
+                      <div class="m-score-sub">${isQm ? (useStrength ? `${esc(stMeta.label)} QM` : "QM / 100") : esc(klTxt)}</div>
                     </div>
                   </div>
                   <div class="m-stats">
@@ -9927,7 +10217,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
                   </div>
                   ${rankWhyPanelHtml(a, ev, { whyId: mobWhyId, closeId: mobWhyId, rankIdx: idx, totalInGroup: items.length, tierLabel: tier.label, isUnified: tier.kind === "unified", isQmRanked: isQm })}
                   <div class="m-card-foot">
-                    ${domainMiniVisual(s)}
+                    ${domainMiniVisual(s, a)}
                     <div class="row-actions">
                       <button class="act-link" type="button" data-compare-slug="${esc(a.slug)}">Compare</button>
                       ${mHfLink}
@@ -9945,8 +10235,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
                       <th>Quant / Provider</th>
                       <th class="right"><span class="th-static" data-tip="vram_bpw">VRAM &amp; Host RAM</span></th>
                       <th class="right"><span class="th-static" data-tip="max_ctx">Est. Max Ctx<span class="th-sub">BF16 KV (&ge;128K)</span></span></th>
-                      <th class="sortable right${isQm ? " sort-active" : ""}" aria-sort="${isQm ? "descending" : "none"}"><button class="th-btn" type="button" data-group-rank="qmscore" data-tip="qm_score">QM Score<span class="th-sub">0-100 fit</span><span class="arrow">${isQm ? "▼" : ""}</span></button></th>
-                      <th class="sortable right${!isQm ? " sort-active" : ""}" aria-sort="${!isQm ? "ascending" : "none"}"><button class="th-btn" type="button" data-group-rank="kl" data-tip="fidelity">Fidelity / KL<span class="th-sub">128K+ qualifiers</span><span class="arrow">${!isQm ? "▲" : ""}</span></button></th>
+                      <th class="sortable right${isQm ? " sort-active" : ""}" aria-sort="${isQm ? "descending" : "none"}"><button class="th-btn" type="button" data-group-rank="qmscore" data-tip="qm_score">QM Score<span class="th-sub">${useStrength ? esc(stMeta.label) + " fit" : "0-100 fit"}</span><span class="arrow">${isQm ? "▼" : ""}</span></button></th>
+                      <th class="sortable right${!isQm ? " sort-active" : ""}" aria-sort="${!isQm ? "ascending" : "none"}"><button class="th-btn" type="button" data-group-rank="kl" data-tip="${useStrength ? "strength_sort" : "fidelity"}">${esc(stMeta.colLabel)}<span class="th-sub">${esc(stMeta.colSub)}</span><span class="arrow">${!isQm ? "▲" : ""}</span></button></th>
                       <th><span class="th-static" data-tip="domains_10">10 Domains</span></th>
                       <th class="right"><span class="th-static" data-tip="cvar5">Tail CVaR-5%</span></th>
                       <th class="center"><span class="th-static" data-tip="benchmax">Benchmax</span></th>
@@ -10060,7 +10350,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         ? ` in Sweet Spot (${hiddenOutside} outside hidden)`
         : "";
       foot.innerHTML = `
-        <span>Grouped into ${tiers.length} hardware tier${tiers.length === 1 ? "" : "s"} (${matchedCount} matching ${matchedCount === 1 ? "entry" : "entries"}${esc(scopeFootNote)}) · Ranked by <strong>${isQm ? "QuantMark Score" : "Pure KL"}</strong> with real usable VRAM &amp; 128K minimum context.</span>
+        <span>Grouped into ${tiers.length} hardware tier${tiers.length === 1 ? "" : "s"} (${matchedCount} matching ${matchedCount === 1 ? "entry" : "entries"}${esc(scopeFootNote)}) · Ranked by <strong>${isQm ? "QuantMark Score" : "Pure KL"}</strong>${useStrength ? ` · Strength: <strong>${esc(stMeta.label)}</strong>` : ""} with real usable VRAM &amp; 128K minimum context.</span>
         <div><button class="btn" type="button" id="switch-flat-btn">Switch to All Quants</button></div>`;
       const sf = document.getElementById("switch-flat-btn");
       if (sf) sf.addEventListener("click", () => setLayoutMode("flat"));
@@ -10122,9 +10412,13 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         return;
       }
 
+      const useStrengthFlat = state.strengthMode !== "overall";
+      const stMetaFlat = strengthMeta(state.strengthMode);
       const fidelityTier = (arm) => {
         const sl = primarySlice(arm);
-        const f = sl ? (state.qualityMode === "excl_rm" ? exclRmFid(sl) : (isNum(sl.fidelity_pct) ? Number(sl.fidelity_pct) : null)) : null;
+        const f = useStrengthFlat
+          ? strengthMetric(arm, state.strengthMode).fid
+          : (sl ? (state.qualityMode === "excl_rm" ? exclRmFid(sl) : (isNum(sl.fidelity_pct) ? Number(sl.fidelity_pct) : null)) : null);
         if (f === null) return { id: "u", code: "-", name: "Unscored", short: "-", range: "n/a" };
         if (f >= 97.0) return { id: "s", code: "S", name: "Near-Lossless", short: "Lossless", range: ">=97%" };
         if (f >= 95.0) return { id: "a", code: "A", name: "High Fidelity", short: "High", range: "95-97%" };
@@ -10156,8 +10450,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const ri = runInfo[idx];
         const allowFb = Boolean(flatHwFbSlugs && flatHwFbSlugs.has(a.slug));
         const ev = showCtxCol ? tierEvaluation(a, rigNow, rigNow.ram, allowFb) : null;
+        const stFlat = (ev && ev.strength) ? ev.strength : strengthMetric(a, state.strengthMode);
         const { size, bpw, memSub, memTip } = sizeStrings(a);
-        const scCls = s ? fmtScoreClass(s.macro_all_kl) : "";
+        const scCls = useStrengthFlat
+          ? (stFlat && !stFlat.missing ? fmtScoreClass(stFlat.kl) : "")
+          : (s ? fmtScoreClass(s.macro_all_kl) : "");
         const topCls = idx === 0 ? "top-1" : (idx === 1 ? "top-2" : (idx === 2 ? "top-3" : ""));
         const isPinned = state.pinnedSlugs.has(a.slug);
         const rowCls = `${topCls} tier-row tier-${t.id}${groupByTier && ri.start ? " tier-start" : ""}${isPinned ? " row-pinned" : ""}`.trim();
@@ -10165,12 +10462,16 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const cvar = metricVal(a, "cvar");
         const scoreMainTxt = (() => {
           if (!s) return "-";
+          if (useStrengthFlat) return (stFlat && !stFlat.missing) ? fmtFid(stFlat.fid) : "-";
           if (state.qualityMode === "nkl") return isNum(s.nkl) ? `${(Number(s.nkl) * 100).toFixed(2)}%` : "-";
           if (state.qualityMode === "excl_rm") return fmtFid(exclRmFid(s));
           return fmtFid(s.fidelity_pct);
         })();
+        const worstFlatTag = (state.strengthMode === "worst" && stFlat && !stFlat.missing && stFlat.worstDomainLabel && stFlat.worstDomainLabel !== "Identity")
+          ? ` · ${stFlat.worstDomainLabel}` : "";
         const scoreSubTxt = (() => {
           if (!s) return "-";
+          if (useStrengthFlat) return (stFlat && !stFlat.missing) ? `${fmtNum(stFlat.kl, 5)} KL${worstFlatTag}` : "Not measured";
           if (state.qualityMode === "nkl") return `NKL · ${fmtNum(s.macro_all_kl, 5)} KL`;
           if (state.qualityMode === "excl_rm") {
             const ekl = exclRmKl(s);
@@ -10178,6 +10479,9 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           }
           return `${fmtNum(s.macro_all_kl, 5)} KL`;
         })();
+        const flatScoreTip = (useStrengthFlat && s)
+          ? ` title="${esc(`Overall 10-domain: ${fmtFid(s.fidelity_pct)} (${fmtNum(s.macro_all_kl, 5)} KL)`)}"`
+          : "";
         const bestFit = !ev ? bestFitTierEval(a) : null;
         const flatEv = ev || (bestFit ? bestFit.ev : null);
         const flatTierLbl = ev ? (rigNow.shortLabel || rigNow.label || "") : (bestFit ? bestFit.tier.shortLabel : "");
@@ -10199,8 +10503,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           const colSpan = (showCtxCol ? 13 : 12) - (groupByTier ? 1 : 0);
           flatWhyTemplates.push(`<template id="${esc(flatWhyId)}" data-dynamic-row="1" data-colspan="${colSpan}">${panelHtml}</template>`);
         }
+        const flatDispScore = flatEv ? flatEv.displayScore : null;
+        const flatDispQ = flatEv ? (useStrengthFlat ? (flatEv.strengthQFit ?? 0) : flatEv.qFit) : 0;
         const qmCellFlatHtml = flatEv
-          ? `<div class="qm-score-row"><span class="qm-score-main" title="${esc(`QuantMark Score ${flatEv.score.toFixed(1)} (${flatTierLbl}) = 100 * Q(${flatEv.qFit.toFixed(3)}) * C(${flatEv.cFit.toFixed(3)}) * H(${flatEv.hFit.toFixed(2)})`)}">${flatEv.score.toFixed(1)}</span><button class="qm-why-btn" type="button" data-why-toggle="${esc(flatWhyId)}" aria-expanded="false" aria-controls="${esc(flatWhyId)}" aria-label="Why is this ranked here?" title="Why is this ranked here?">?</button></div><div class="score-sub">${esc(flatTierLbl)}</div>`
+          ? `<div class="qm-score-row"><span class="${isNum(flatDispScore) ? "qm-score-main" : "cell-na"}" title="${esc(isNum(flatDispScore) ? `QuantMark Score${useStrengthFlat ? ` (${stMetaFlat.label})` : ""} ${Number(flatDispScore).toFixed(1)} (${flatTierLbl}) = 100 * Q(${flatDispQ.toFixed(3)}) * C(${flatEv.cFit.toFixed(3)}) * H(${flatEv.hFit.toFixed(2)})` : `No ${stMetaFlat.label} measurement recorded`)}">${isNum(flatDispScore) ? Number(flatDispScore).toFixed(1) : "-"}</span><button class="qm-why-btn" type="button" data-why-toggle="${esc(flatWhyId)}" aria-expanded="false" aria-controls="${esc(flatWhyId)}" aria-label="Why is this ranked here?" title="Why is this ranked here?">?</button></div><div class="score-sub">${esc(isNum(flatDispScore) ? flatTierLbl : "N/A")}</div>`
           : `<span class="cell-na" title="Exceeds standard hardware tiers at 128K context">-</span>`;
         const scoreBlockHtml = `<div class="score-main ${scCls}">${esc(scoreMainTxt)}</div><div class="score-sub">${esc(scoreSubTxt)}</div>`;
         const cvarHtml = cvar === null
@@ -10256,10 +10562,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
             </td>
             ${showCtxCol ? `<td class="right">${ctxCellHtml(ev)}</td>` : ""}
             <td class="right">${qmCellFlatHtml}</td>
-            <td class="right">
+            <td class="right"${flatScoreTip}>
               ${scoreBlockHtml}
             </td>
-            <td>${domainMiniVisual(s)}</td>
+            <td>${domainMiniVisual(s, a)}</td>
             <td class="right">${cvarHtml}</td>
             <td class="right">${longCellHtml(s)}</td>
             <td class="right">${procCellHtml(a)}</td>
@@ -10287,15 +10593,18 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const ri = runInfo[idx];
         const allowFb = Boolean(flatHwFbSlugs && flatHwFbSlugs.has(a.slug));
         const ev = showCtxCol ? tierEvaluation(a, rigNow, rigNow.ram, allowFb) : null;
+        const stMobF = (ev && ev.strength) ? ev.strength : strengthMetric(a, state.strengthMode);
         const { size, bpwShort, memSubShort, memTip } = sizeStrings(a);
-        const scCls = s ? fmtScoreClass(s.macro_all_kl) : "";
+        const scCls = useStrengthFlat
+          ? (stMobF && !stMobF.missing ? fmtScoreClass(stMobF.kl) : "")
+          : (s ? fmtScoreClass(s.macro_all_kl) : "");
         const topCls = idx === 0 ? "top-1" : (idx === 1 ? "top-2" : (idx === 2 ? "top-3" : ""));
         const st = s ? (s.benchmax_status || "N/A") : "N/A";
         const bmTxt = s && isNum(s.benchmax_did_pct)
           ? `${esc(st)} ${fmtSignedPct(s.benchmax_did_pct, 1)} DiD`
           : (s && isNum(s.benchmax_ratio) ? `${esc(st)} ${Number(s.benchmax_ratio).toFixed(2)}×` : esc(st));
         const mHead = (groupByTier && ri.start)
-          ? `<div class="m-tier-head tier-${t.id}"><span>Tier ${esc(t.code)} · ${esc(t.name)}</span><span class="m-tier-rng">${esc(t.range)} fidelity · ${ri.span}</span></div>`
+          ? `<div class="m-tier-head tier-${t.id}"><span>Tier ${esc(t.code)} · ${esc(t.name)}</span><span class="m-tier-rng">${esc(t.range)} ${useStrengthFlat ? esc(stMetaFlat.label.toLowerCase()) : "fidelity"} · ${ri.span}</span></div>`
           : "";
         const isPinned = state.pinnedSlugs.has(a.slug);
         const pinLabel = `Pin ${a.display_label || a.arm} onto the Pareto chart`;
@@ -10305,12 +10614,16 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           : "";
         const mScoreMain = (() => {
           if (!s) return "-";
+          if (useStrengthFlat) return (stMobF && !stMobF.missing) ? fmtFid(stMobF.fid) : "-";
           if (state.qualityMode === "nkl") return isNum(s.nkl) ? `${(Number(s.nkl) * 100).toFixed(2)}%` : "-";
           if (state.qualityMode === "excl_rm") return fmtFid(exclRmFid(s));
           return fmtFid(s.fidelity_pct);
         })();
+        const worstMobFTag = (state.strengthMode === "worst" && stMobF && !stMobF.missing && stMobF.worstDomainLabel && stMobF.worstDomainLabel !== "Identity")
+          ? ` · ${stMobF.worstDomainLabel}` : "";
         const mScoreSub = (() => {
           if (!s) return "-";
+          if (useStrengthFlat) return (stMobF && !stMobF.missing) ? `${fmtNum(stMobF.kl, 5)} KL${worstMobFTag}` : "Not measured";
           if (state.qualityMode === "nkl") return `NKL · ${fmtNum(s.macro_all_kl, 5)} KL`;
           if (state.qualityMode === "excl_rm") {
             const ekl = exclRmKl(s);
@@ -10326,9 +10639,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const mobWhyBtn = mobFlatEv
           ? `<button class="qm-why-btn" type="button" data-why-toggle="${esc(mobFlatWhyId)}" aria-expanded="false" aria-controls="${esc(mobFlatWhyId)}" aria-label="Why is this ranked here?" title="Why is this ranked here?">?</button>`
           : "";
+        const evDispMob = ev ? ev.displayScore : null;
         const mScoreBoxHtml = (isQmRig && ev)
-          ? `<div class="qm-score-row"><span class="m-score-num qm-score-main">${ev.score.toFixed(1)}</span>${mobWhyBtn}</div><div class="m-score-sub ${scCls}">${esc(mScoreMain)} · QM / 100</div>`
-          : `<div class="qm-score-row"><span class="m-score-num ${scCls}">${esc(mScoreMain)}</span>${mobWhyBtn}</div><div class="m-score-sub">${esc(mScoreSub)}</div>${ev ? `<div class="m-score-sub">QM ${ev.score.toFixed(1)}</div>` : ""}`;
+          ? `<div class="qm-score-row"><span class="m-score-num ${isNum(evDispMob) ? "qm-score-main" : "cell-na"}">${isNum(evDispMob) ? Number(evDispMob).toFixed(1) : "-"}</span>${mobWhyBtn}</div><div class="m-score-sub ${scCls}">${esc(mScoreMain)} · ${useStrengthFlat ? `${esc(stMetaFlat.label)} QM` : "QM / 100"}</div>`
+          : `<div class="qm-score-row"><span class="m-score-num ${scCls}">${esc(mScoreMain)}</span>${mobWhyBtn}</div><div class="m-score-sub">${esc(mScoreSub)}</div>${ev ? `<div class="m-score-sub">QM ${isNum(evDispMob) ? Number(evDispMob).toFixed(1) : "-"}</div>` : ""}`;
         const mCtxStatHtml = ev
           ? `<div class="m-stat"><div class="m-stat-label">Est. Max Ctx</div><div class="m-stat-val">${ctxCellHtml(ev, true)}</div></div>`
           : "";
@@ -10378,7 +10692,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
             </div>
             ${mWhyPanelHtml}
             <div class="m-card-foot">
-              ${domainMiniVisual(s)}
+              ${domainMiniVisual(s, a)}
               <div class="row-actions">
                 <button class="act-link" type="button" data-compare-slug="${esc(a.slug)}">Compare</button>
                 ${mHfLink}
@@ -10452,9 +10766,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       if (thLbl) thLbl.textContent = state.sizeMode === "total" ? "Total / Host RAM" : "VRAM / Host RAM";
       const klLbl = document.getElementById("kl-th-label");
       if (klLbl) {
-        klLbl.textContent = state.qualityMode === "nkl"
-          ? "NKL / KL"
-          : (state.qualityMode === "excl_rm" ? "Excl. RealMark (9)" : "Fidelity / KL");
+        klLbl.textContent = useStrengthFlat
+          ? stMetaFlat.colLabel
+          : (state.qualityMode === "nkl"
+            ? "NKL / KL"
+            : (state.qualityMode === "excl_rm" ? "Excl. RealMark (9)" : "Fidelity / KL"));
       }
       syncRigUi();
       const moreBtn = rows.length > DEFAULT_TOP_N
@@ -10519,9 +10835,16 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const gBpw = gpuBpwVal(a);
       const tBpw = totalBpwVal(a);
       const hasDistinctTotalBpw = tBpw !== null && (gBpw === null || Math.abs(tBpw - gBpw) > 0.005);
+      const stTip = state.strengthMode !== "overall" ? strengthMetric(a, state.strengthMode) : null;
+      const stTipLbl = stTip
+        ? (state.strengthMode === "worst" && stTip.worstDomainLabel && stTip.worstDomainLabel !== "Identity"
+          ? `Worst Floor (${stTip.worstDomainLabel})`
+          : `${stTip.label} Fidelity`)
+        : "";
       const row = (k, v) => `<div class="p-tip-k">${k}</div><div class="p-tip-v">${v}</div>`;
       const rows = [
         ...(hwOn ? [row("Model", esc(a.family_display || modelShortName(a)))] : []),
+        ...(stTip && !stTip.missing ? [row(esc(stTipLbl), `${fmtFid(stTip.fid)} (${fmtKl(stTip.kl)})`)] : []),
         row("Fidelity (10d)", fmtFid(d.fid)),
         row("Macro KL (10d)", fmtKl(d.kl)),
         ...(exclRmKl(s) !== null ? [row("Excl. RealMark (9d)", `${fmtFid(exclRmFid(s))} (${fmtKl(exclRmKl(s))})`)] : []),
@@ -10662,10 +10985,12 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const hwOn = isHardwareMode();
       const rigNow = rigSpec();
       const titleEl = document.getElementById("pareto-title");
+      const stMetaP = strengthMeta(state.strengthMode);
       if (titleEl) {
+        const stSuffix = state.strengthMode !== "overall" ? ` · ${stMetaP.label}` : "";
         titleEl.textContent = hwOn && rigNow
-          ? `All Models That Fit · ${rigNow.label}`
-          : "Pareto Frontier · Size vs Quality";
+          ? `All Models That Fit · ${rigNow.label}${stSuffix}`
+          : `Pareto Frontier · Size vs ${stMetaP.chartLabel}`;
       }
       const svg = document.getElementById("pareto-svg");
       const leg = document.getElementById("pareto-legend");
@@ -10687,8 +11012,13 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (state.xMetric === "total_bpw") return totalBpwVal(a);
         return sizeVal(a, state.xMetric);
       };
-      const yOf = s => {
+      const yOf = (a, s) => {
         if (!s) return null;
+        if (state.strengthMode !== "overall") {
+          const st = strengthMetric(a, state.strengthMode);
+          if (!st || st.missing) return null;
+          return isKlAxis ? st.kl : st.fid;
+        }
         if (state.qualityMode === "nkl") {
           if (!isNum(s.nkl)) return null;
           return isKlAxis ? Number(s.nkl) * 100.0 : 100.0 * Math.exp(-Number(s.nkl));
@@ -10700,7 +11030,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       };
       const plottable = filteredArms().filter(a => {
         const s = primarySlice(a);
-        return s && isNum(xOf(a)) && isNum(yOf(s)) && isNum(qualityKlVal(s));
+        return s && isNum(xOf(a)) && isNum(yOf(a, s)) && isNum(activeQualityKl(a, s));
       });
       /* A top-K run is a lower bound on KL, so its dot can sit above the exact frontier. Plot it only on request, or when it is pinned. */
       const isApprox = a => (a.scoring_mode || "exact_full_vocab") !== "exact_full_vocab";
@@ -10746,8 +11076,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const pts = rows.map(a => {
         const s = primarySlice(a);
         const x = Number(xOf(a));
-        const y = Number(yOf(s));
-        const qVal = Number(qualityKlVal(s));
+        const y = Number(yOf(a, s));
+        const qVal = Number(activeQualityKl(a, s));
         return { arm: a, x, y, qVal, kl: Number(s.macro_all_kl), fid: Number(s.fidelity_pct) };
       });
       const axisPts = pts.filter(p => Number.isFinite(axisY(p.y)));
@@ -12473,6 +12803,19 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       syncBrowseUrl();
       renderTable();
     }
+    function setStrengthMode(mode) {
+      const next = STRENGTH_META[mode] ? mode : "overall";
+      state.strengthMode = next;
+      if (state.sortKey !== "kl" && state.sortKey !== "qm") {
+        state.sortKey = "kl";
+        state.sortDir = "asc";
+      }
+      paretoZoom = null;
+      syncBrowseUrl();
+      refreshShareLinks();
+      renderTable();
+      renderPareto();
+    }
     function wireStaticControls() {
       const refresh = () => { renderTable(); renderPareto(); };
       const mHalfEl = document.getElementById("chooser-model");
@@ -12495,6 +12838,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           state.tier = "ALL";
           state.hwPreset = "any";
           state.qualityMode = "macro";
+          state.strengthMode = "overall";
           state.rankMode = "qmscore";
           state.layoutMode = "grouped";
           state.customVram = null;
@@ -12545,6 +12889,9 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       });
       document.querySelectorAll("#layout-group [data-layout]").forEach(btn => {
         btn.addEventListener("click", () => setLayoutMode(btn.dataset.layout));
+      });
+      document.querySelectorAll("#strength-group [data-strength]").forEach(btn => {
+        btn.addEventListener("click", () => setStrengthMode(btn.dataset.strength));
       });
       document.querySelectorAll("#view-group [data-view]").forEach(btn => {
         btn.addEventListener("click", () => setView(btn.dataset.view));
@@ -12793,7 +13140,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       wireMakers();
       window.addEventListener("hashchange", () => {
         /* A link pasted into this tab only changes the hash, so load it. A jump link (#methodology) must not drop the view from the URL. */
-        if (["model", "quant", "hardware", "hw", "makers"].some(k => hashParam(k) !== null)) window.location.reload();
+        if (["model", "quant", "hardware", "hw", "makers", "strength"].some(k => hashParam(k) !== null)) window.location.reload();
         else if (state.activeSlug) syncDrawerHash();
         else syncBrowseUrl();
       });
@@ -12818,9 +13165,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const scopeRaw = urlParam("scope");
         const rankRaw = urlParam("rank");
         const layoutRaw = urlParam("layout");
+        const strengthRaw = urlParam("strength");
         if (rankRaw === "kl") state.rankMode = "kl";
         else if (rankRaw === "qmscore") state.rankMode = "qmscore";
         if (layoutRaw === "flat") state.layoutMode = "flat";
+        if (strengthRaw && STRENGTH_META[strengthRaw]) state.strengthMode = strengthRaw;
         if (!found && (hwRaw || modeRaw === "hardware")) {
           state.browseMode = "hardware";
           const parsed = parseHardwareParam(hwRaw);

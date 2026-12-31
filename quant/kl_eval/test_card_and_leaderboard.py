@@ -3563,3 +3563,203 @@ def test_hy41f_family_registration() -> None:
     assert vs.mtp_excluded_limit_gib("hy41f") == 1.603
 
 
+def test_c460_sort_by_strength_ui_and_modes(tmp_path: Path) -> None:
+    """c460 Phase 1: Interactive Sort-by-Strength (Overall, Code, Agent, Long, Reason, Prose, Worst Floor)
+    works across By Hardware (grouped), All Quants (flat), Pareto chart, URL hash, and 390px mobile
+    with zero em-dashes and clean bottom sorting for arms lacking Long 32K data."""
+    playwright = pytest.importorskip("playwright.sync_api")
+
+    html = bl.build_index_html(public=True)
+    assert "\u2014" not in html and "\u2013" not in html and "&mdash;" not in html
+    assert 'id="strength-group"' in html
+    for mode in ("overall", "code", "agent", "long", "reason", "prose", "worst"):
+        assert f'data-strength="{mode}"' in html
+
+    def _by_dom(overrides: dict[str, float]) -> dict[str, Any]:
+        base = {
+            "agentic": 0.04, "code": 0.04, "multilingual": 0.04, "prose": 0.04,
+            "realmark_sessions": 0.04, "reasoning": 0.04,
+            "canary_legal": 0.04, "canary_literary": 0.04,
+            "canary_scientific": 0.04, "canary_syslogs": 0.04,
+        }
+        base.update(overrides)
+        return {
+            dk: {
+                "mean_kl": v,
+                "fidelity_pct": round(100.0 * math.exp(-v), 2),
+                "label": dk,
+                "scored_tokens": 1000,
+                "rows": 10,
+            }
+            for dk, v in base.items()
+        }
+
+    def _arm(slug: str, label: str, provider: str, vram: float, macro: float, overrides: dict[str, float],
+             long_kl: float | None = None, trust_tier: str = "verified", pills: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        by_dom = _by_dom(overrides)
+        sl: dict[str, Any] = {
+            "macro_all_kl": macro,
+            "fidelity_pct": round(100.0 * math.exp(-macro), 2),
+            "scored_tokens": 400000,
+            "cvar5_kl": macro * 2.0,
+            "benchmax_status": "OK",
+            "is_pareto_optimal": True,
+            "is_pareto_vram": True,
+            "by_domain": by_dom,
+            "use_case_pills": pills if pills is not None else [],
+        }
+        if long_kl is not None:
+            sl["long_32k_kl"] = long_kl
+            sl["by_pos_bucket"] = {"8192_plus": {"mean_kl": long_kl}}
+        return {
+            "slug": slug, "arm": slug, "display_label": label, "provider": provider,
+            "format_label": "GGUF", "family_key": "qwen4", "family_display": "Qwen4-35B-A3B",
+            "family_short": "Qwen4", "trust_tier": trust_tier, "scoring_mode": "exact_full_vocab",
+            "is_full_10_domain": True, "is_primary_ranked": True, "has_full": True,
+            "domains_count": 10, "gpu_vram_gib": vram, "ram_offload_gib": 0.0,
+            "total_footprint_gib": vram, "disk_size_gib": vram, "gpu_bpw": 4.0,
+            "effective_bpw": 4.0, "full": sl, "fast": None, "proc": None,
+        }
+
+    # Three distinct strengths on 24 GB tier so every sort mode produces a clear, verifiable #1:
+    # - arm-code-king: best Code (0.010), worst Legal (0.140), no Long (community style)
+    # - arm-floor-king: best Overall (0.030) & best Worst-Domain Floor (all <= 0.035), mediocre Code (0.035), Long=0.045
+    # - arm-long-agent: best Agent (0.012) & best Long (0.015), best Reason (0.011), worst Syslogs (0.110)
+    arms = [
+        _arm("qwen4-floor-king", "Floor King", "ProviderA", 14.0, 0.030,
+             {"code": 0.035, "agentic": 0.032, "realmark_sessions": 0.033, "reasoning": 0.031, "prose": 0.030, "canary_legal": 0.035},
+             long_kl=0.045,
+             pills=[
+                 {"key": "CODE", "mean_kl": 0.035, "fidelity_pct": round(100 * math.exp(-0.035), 2), "tier": "GOOD"},
+                 {"key": "AGENT", "mean_kl": 0.033, "fidelity_pct": round(100 * math.exp(-0.033), 2), "tier": "GOOD"},
+                 {"key": "LONG", "mean_kl": 0.045, "fidelity_pct": round(100 * math.exp(-0.045), 2), "tier": "GOOD"},
+                 {"key": "REASON", "mean_kl": 0.031, "fidelity_pct": round(100 * math.exp(-0.031), 2), "tier": "GOOD"},
+                 {"key": "PROSE", "mean_kl": 0.030, "fidelity_pct": round(100 * math.exp(-0.030), 2), "tier": "GOOD"},
+             ]),
+        _arm("qwen4-long-agent", "Agent Long King", "ProviderB", 14.2, 0.042,
+             {"code": 0.050, "agentic": 0.012, "realmark_sessions": 0.011, "reasoning": 0.011, "prose": 0.009, "canary_syslogs": 0.110},
+             long_kl=0.015,
+             pills=[
+                 {"key": "CODE", "mean_kl": 0.050, "fidelity_pct": round(100 * math.exp(-0.050), 2), "tier": "GOOD"},
+                 {"key": "AGENT", "mean_kl": 0.012, "fidelity_pct": round(100 * math.exp(-0.012), 2), "tier": "GOOD"},
+                 {"key": "LONG", "mean_kl": 0.015, "fidelity_pct": round(100 * math.exp(-0.015), 2), "tier": "GOOD"},
+                 {"key": "REASON", "mean_kl": 0.011, "fidelity_pct": round(100 * math.exp(-0.011), 2), "tier": "GOOD"},
+                 {"key": "PROSE", "mean_kl": 0.009, "fidelity_pct": round(100 * math.exp(-0.009), 2), "tier": "GOOD"},
+             ]),
+        _arm("qwen4-code-king", "Code King Comm", "ProviderC", 14.1, 0.052,
+             {"code": 0.010, "agentic": 0.060, "realmark_sessions": 0.065, "reasoning": 0.055, "prose": 0.045, "canary_legal": 0.140},
+             long_kl=None, trust_tier="community", pills=[]),
+    ]
+    lb = {
+        "schema_version": "quantmark-leaderboard-v1",
+        "generated_at": "2026-12-31T20:00:00Z",
+        "models": [{
+            "key": "qwen4", "display_name": "Qwen4-35B-A3B", "short_name": "Qwen4",
+            "arms_count": len(arms), "providers": ["ProviderA", "ProviderB", "ProviderC"],
+            "formats": ["GGUF"], "teacher_repo": "Qwen/Qwen4-35B-A3B", "teacher_precision": "BF16",
+            "kv_spec": {"bytes_per_token_bf16": 24576, "fixed_swa_bytes": 0, "native_max_ctx": 262144, "source": "published", "source_label": "published"},
+        }],
+        "arms": arms,
+        "paired_diffs": [],
+    }
+    site_dir = tmp_path / "c460_strength_site"
+    (site_dir / "data").mkdir(parents=True, exist_ok=True)
+    (site_dir / "data" / "leaderboard.json").write_text(json.dumps(lb), encoding="utf-8")
+    (site_dir / "index.html").write_text(html, encoding="utf-8")
+    bl.copy_brand_assets(site_dir, public=True)
+
+    import http.server
+    import threading
+
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(site_dir), **kw)
+        def log_message(self, fmt, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            page.route("**/analytics.adaptdigitalsolutions.com/**", lambda r: r.abort())
+            errs = []
+            page.on("pageerror", lambda e: errs.append(str(e)))
+            page.on("console", lambda m: errs.append(m.text) if m.type == "error" and "ERR_FAILED" not in m.text else None)
+
+            page.goto(f"http://127.0.0.1:{port}/#model=qwen4&rank=kl", wait_until="networkidle", timeout=30000)
+            page.wait_for_timeout(250)
+
+            def first_slug_24gb() -> str:
+                return page.locator('#hw-tier-sec-24gb tbody tr[data-slug]').first.get_attribute("data-slug")
+
+            def all_slugs_24gb() -> list[str]:
+                return page.locator('#hw-tier-sec-24gb tbody tr[data-slug]').evaluate_all(
+                    "els => els.map(e => e.getAttribute('data-slug'))"
+                )
+
+            # Default Overall -> Floor King #1 (macro 0.030)
+            assert first_slug_24gb() == "qwen4-floor-king"
+
+            # Code -> Code King Comm #1 (even with empty use_case_pills, falls back to by_domain.code)
+            page.locator('#strength-group [data-strength="code"]').click()
+            page.wait_for_timeout(150)
+            assert first_slug_24gb() == "qwen4-code-king"
+            assert "strength=code" in page.url
+
+            # Agent -> Agent Long King #1
+            page.locator('#strength-group [data-strength="agent"]').click()
+            page.wait_for_timeout(150)
+            assert first_slug_24gb() == "qwen4-long-agent"
+
+            # Long -> Agent Long King #1, Floor King #2, Code King Comm (missing Long) cleanly at bottom with "-"
+            page.locator('#strength-group [data-strength="long"]').click()
+            page.wait_for_timeout(150)
+            assert all_slugs_24gb() == ["qwen4-long-agent", "qwen4-floor-king", "qwen4-code-king"]
+            last_row_txt = page.locator('#hw-tier-sec-24gb tbody tr[data-slug="qwen4-code-king"]').inner_text()
+            assert "Not measured" in last_row_txt
+
+            # Reason & Prose -> Agent Long King #1
+            for m in ("reason", "prose"):
+                page.locator(f'#strength-group [data-strength="{m}"]').click()
+                page.wait_for_timeout(120)
+                assert first_slug_24gb() == "qwen4-long-agent"
+
+            # Worst Floor -> Floor King #1, shows worst domain label (Legal / Syslogs)
+            page.locator('#strength-group [data-strength="worst"]').click()
+            page.wait_for_timeout(150)
+            assert first_slug_24gb() == "qwen4-floor-king"
+            code_row_txt = page.locator('#hw-tier-sec-24gb tbody tr[data-slug="qwen4-code-king"]').inner_text()
+            assert "Legal" in code_row_txt
+
+            # Flat All Quants + URL hash boot directly into strength=code
+            page.goto(f"http://127.0.0.1:{port}/#model=qwen4&layout=flat&strength=code", wait_until="networkidle", timeout=30000)
+            page.wait_for_timeout(250)
+            assert page.locator('#table-body tr[data-slug]').first.get_attribute("data-slug") == "qwen4-code-king"
+            assert "code fidelity / kl" in page.locator("#kl-th-label").inner_text().lower()
+            assert not errs, f"Desktop errors: {errs}"
+            ctx.close()
+
+            # Mobile 390px: zero horizontal overflow with Strength bar + Worst Floor active
+            mctx = browser.new_context(viewport={"width": 390, "height": 844})
+            mpage = mctx.new_page()
+            mpage.route("**/analytics.adaptdigitalsolutions.com/**", lambda r: r.abort())
+            merrs = []
+            mpage.on("pageerror", lambda e: merrs.append(str(e)))
+            mpage.on("console", lambda m: merrs.append(m.text) if m.type == "error" and "ERR_FAILED" not in m.text else None)
+            mpage.goto(f"http://127.0.0.1:{port}/#model=qwen4&strength=worst", wait_until="networkidle", timeout=30000)
+            mpage.wait_for_timeout(250)
+            ov = mpage.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+            assert not merrs, f"Mobile errors: {merrs}"
+            assert ov <= 0, f"Mobile overflow: {ov}px"
+            mctx.close()
+            browser.close()
+    finally:
+        srv.shutdown()
+
+
+

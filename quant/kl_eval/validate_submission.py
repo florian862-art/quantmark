@@ -44,12 +44,17 @@ RECEIPT_FIELDS = ("logit_hash_spec", "row_receipts_sha256", "row_receipts")
 # How an MLX folder stores Qwen4 RMSNorm weights: w (mlx-vlm) or 1 + w (mlx-lm). The folder itself does not say.
 MLX_QWEN4_NORM_LAYOUTS = ("w", "1+w")
 VALID_FORMATS = {"gguf", "exl3", "nvfp4", "int4", "int8", "fp8", "fp8-fp4", "fp8-mxfp4", "bf16", "awq", "mlx", "exlr8", "exlr8-v2", "fitq", "fitq2", "fitqp", "ftq", "lamq", "utq", "htr", "rad", "mxfp4", "stq", "octn"}
-# First exact full_standard packs (2026-12-23) for models that scale their output. Muse had no output
-# scaling, and the runner of that time capped Gemma student logits twice. Scores made with them are wrong.
+# First exact full_standard packs (2026-12-23) with known teacher-generation bugs:
+# Muse had no output scaling, Gemma student logits were capped twice, and Mistral-5-Nano
+# initialized its 3-stream wide residual as [e, 0, 0] instead of Mistral's official [e, e, e].
 RETIRED_PACK_SHA256 = {
     "4ccec51de1d612cc62395b9e856c390072f2329521bc2179950d1904a769b499": "muse-glimmer-30b",
     "9db44516fbd800d37d7b9ef3bc057e4925fd5867ceb1747753971768b276fc24": "gemma4-26b",
     "7cb5cb6bf74b83af908884d1eba4e1137ad24ba41df712ffda233a10e42eb3b9": "gemma4-31b",
+    "cf4af1da6f2e892e27b8edb098f4396ba60ceecc5afdff6b3a5290f8bdb87135": "mistral5-nano",
+}
+RETIRED_PACK_REASON = {
+    "mistral5-nano": "wrong wide-residual [e, 0, 0] init instead of official [e, e, e]",
 }
 
 
@@ -57,7 +62,8 @@ def retired_pack_error(*pack_sha256: Any) -> str:
     """Message if any of these pack hashes is retired, else an empty string."""
     for sha in pack_sha256:
         if family := RETIRED_PACK_SHA256.get(str(sha or "").strip().lower()):
-            return (f"scored with a retired {family} full_standard teacher pack (wrong output scaling). "
+            reason = RETIRED_PACK_REASON.get(family, "wrong output scaling")
+            return (f"scored with a retired {family} full_standard teacher pack ({reason}). "
                     "Update quantmark, download the pack again and score again")
     return ""
 

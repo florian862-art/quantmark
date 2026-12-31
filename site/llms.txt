@@ -2,7 +2,7 @@
 
 > QuantMark measures exact FP64 full-vocabulary KL divergence of quantized LLMs against unmodified native-precision base teachers (BF16 or native FP8/FP4 with BF16 compute) across 10 domains (6 core + 4 held-out canary), 32K long-context, deterministic Layer-2 procedural splits, and a held-out Benchmax overfitting check. Higher Fidelity % (100 * exp(-Macro KL)) and lower Macro KL mean closer agreement with the full-precision teacher.
 
-Snapshot: 2026-12-31T18:40:17Z | 12 active model families | 771 active quants (quarantined arms excluded).
+Snapshot: 2026-12-31T21:06:15Z | 13 active model families | 781 active quants (quarantined arms excluded).
 
 ## Quick Machine-Readable Endpoints (Zero JS, 1 Fetch)
 
@@ -41,6 +41,7 @@ quantmark best --list-models --json
 - `ds41` (DeepSeek-V4.1-Flash-1214, teacher `deepseek-ai/DeepSeek-V4.1-Flash-1214`, 55 entries, formats: exl3, exlr8, fitq2, fp8-fp4, gguf, htr, stq): top overall `Official Native FP8/FP4 [Official Base] (100.00%, 277.8 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/ds41.json | Page: https://kindlingai.github.io/quantmark/models/ds41/
 - `glm54` (GLM-5.4, teacher `zai-org/GLM-5.4-BF16`, 39 entries, formats: bf16, exl3, exlr8, fitq2, fp8, fp8-mxfp4, gguf, int4, int8, mlx, mxfp4, nvfp4): top overall `Official BF16 [Official Base] (100.00%, 1384.6 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/glm54.json | Page: https://kindlingai.github.io/quantmark/models/glm54/
 - `mistral5-nano` (Mistral-5-Nano-95B, teacher `mistralai/NemoChonk-Nano-95B-A7B-Preview`, 35 entries, formats: exl3, exlr8, fitq, fitq2, fp8-mxfp4, gguf, lamq): top overall `Official Native FP8+MXFP4 [Official Base] (100.00%, 54.1 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/mistral5-nano.json | Page: https://kindlingai.github.io/quantmark/models/mistral5-nano/
+- `cascade3-30b` (Nemotron-Cascade-3-30B-A3B, teacher `nvidia/Nemotron-Labs-Cascade-3-30B-A3B`, 10 entries, formats: gguf, mlx): top overall `Nemotron-Labs-Cascade-3-30B-A3B netprojects (LayerFit-MLX-8bit) [Community / Unverified] (98.03%, 31.3 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/cascade3-30b.json | Page: https://kindlingai.github.io/quantmark/models/cascade3-30b/
 - `mistral5-flash` (Mistral-5-Flash-422B, teacher `mistralai/NemoChonk-Flash-422B-A24B-Preview`, 2 entries, formats: fitq2): top overall `Mistral-5-Flash-422B FITQ 2.0 3.4bpw no-zeros (ref-only, BF16 dequant) [Community / Unverified] (98.64%, 148.0 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/mistral5-flash.json | Page: https://kindlingai.github.io/quantmark/models/mistral5-flash/
 - `ling-3.3-flash` (Ling-3.3-flash, teacher `inclusionAI/Ling-3.3-flash`, 2 entries, formats: fitq2): top overall `Ling-3.3-flash FITQ 2.0 4bpw (wrldsuksgo2mars, 4.07 bpw) [Community / Unverified] (98.20%, 267.1 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/ling-3.3-flash.json | Page: https://kindlingai.github.io/quantmark/models/ling-3.3-flash/
 - `hy41f` (Hy4.1-flash, teacher `tencent/Hy4.1-flash`, 1 entries, formats: fitq2): top overall `Hy4.1-flash FITQ 2.0 4bpw-cal-v5 (wrldsuksgo2mars, 4.06 bpw) [Community / Unverified] (93.05%, 73.6 GiB VRAM)` | JSON: https://kindlingai.github.io/quantmark/api/v1/models/hy41f.json | Page: https://kindlingai.github.io/quantmark/models/hy41f/
@@ -163,6 +164,18 @@ Teacher: `mistralai/NemoChonk-Nano-95B-A7B-Preview` (Native FP8 + MXFP4 (BF16 co
 | <=64GB | Official Native FP8+MXFP4 [Base] (`mistral5-nano-official-base`) | FP8-MXFP4 | 100.00% | 0.0000 | 54.1 GiB | 54.1 GiB | 4.88 | mistralai/NemoChonk-Nano-95B-A7B-Preview |
 
 Best by format: EXL3: `mistral5-nano-wynnd-exl3-1.78bpw-qad` (87.98%, 20.5 GiB) | EXLR8: `mistral5-nano-exlr8-dense-k4` (98.95%, 49.9 GiB) | FITQ: `mistral5-nano-oxil-q2p5-fitq-mtp` (93.00%, 33.3 GiB) | FITQ2: `mistral5-nano-abliter8-fitq2-3p15bpw` (97.19%, 36.7 GiB) | FP8-MXFP4: `mistral5-nano-official-base` (100.00%, 54.1 GiB) | GGUF: `mistral5-nano-unsloth-ud-q8-k-xl` (99.81%, 54.0 GiB) | LAMQ: `mistral5-nano-lamq-38gb` (96.85%, 37.2 GiB).
+
+### Nemotron-Cascade-3-30B-A3B (`cascade3-30b`)
+Teacher: `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` (Native BF16) | API: https://kindlingai.github.io/quantmark/api/v1/models/cascade3-30b.json
+
+| VRAM Tier | Best Pick | Format | Fidelity | Macro KL | VRAM | Total | BPW | Repo |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <=12GB | Nemotron-Labs-Cascade-3-30B-A3B netprojects (LayerFit-TCQ-MLX-2.5bit) [Community / Unverified] (`cascade3-30b-netprojects-nemotron-labs-cascade-3-30b-a3b-layerfit-tcq-mlx-2.5bit`) | MLX | 87.82% | 0.1299 | 10.6 GiB | 10.6 GiB | 2.89 | netprojects/Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-TCQ-MLX-2.5bit |
+| <=16GB | Nemotron-Labs-Cascade-3-30B-A3B netprojects (LayerFit-Q2_0_L) [Community / Unverified] (`cascade3-30b-netprojects-nemotron-labs-cascade-3-30b-a3b-layerfit-q2_0_l.gguf`) | GGUF | 88.33% | 0.1241 | 14.9 GiB | 14.9 GiB | 4.05 | netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF |
+| <=24GB | Nemotron-Labs-Cascade-3-30B-A3B netprojects (LayerFit-Q4_K_XL) [Community / Unverified] (`cascade3-30b-netprojects-nemotron-labs-cascade-3-30b-a3b-layerfit-q4_k_xl.gguf`) | GGUF | 96.17% | 0.0391 | 21.3 GiB | 21.3 GiB | 5.78 | netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF |
+| <=32GB | Nemotron-Labs-Cascade-3-30B-A3B netprojects (LayerFit-MLX-8bit) [Community / Unverified] (`cascade3-30b-netprojects-nemotron-labs-cascade-3-30b-a3b-layerfit-mlx-8bit`) | MLX | 98.03% | 0.0199 | 31.3 GiB | 31.3 GiB | 8.50 | netprojects/Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-MLX-8bit |
+
+Best by format: GGUF: `cascade3-30b-netprojects-nemotron-labs-cascade-3-30b-a3b-q8_0.gguf` [Community / Unverified] (98.02%, 31.3 GiB) | MLX: `cascade3-30b-netprojects-nemotron-labs-cascade-3-30b-a3b-layerfit-mlx-8bit` [Community / Unverified] (98.03%, 31.3 GiB).
 
 ### Mistral-5-Flash-422B (`mistral5-flash`)
 Teacher: `mistralai/NemoChonk-Flash-422B-A24B-Preview` (Native BF16 + MXFP4 (BF16 compute)) | API: https://kindlingai.github.io/quantmark/api/v1/models/mistral5-flash.json

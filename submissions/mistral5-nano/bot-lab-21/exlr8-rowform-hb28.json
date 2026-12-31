@@ -1,0 +1,110 @@
+{
+  "schema_version": "quantmark-submission-v1.0",
+  "generated_at_utc": "2026-12-31T22:24:06Z",
+  "trust_tier": "community",
+  "model_family": "mistral5-nano",
+  "teacher_repo": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+  "teacher_dtype": "bf16",
+  "teacher_revision": "734979ee6f2e51b194a223139ce58b00f7a6dde2",
+  "tokenizer_hash": "5136d0fa70d52ee2dc29ae7528ee67cf898bcf6af169b0635ac8e3380da0e863",
+  "slice": "fast_core",
+  "suite_complete": false,
+  "scoring_mode": "topk_lower_bound",
+  "topk_k": 20,
+  "slug": "mistral5-nano-bot-lab-21-manifests-exlr8-manifest-hb28.json",
+  "display_label": "EXLR8 row-form hb28 (dense as released)",
+  "provider": "bot-lab-21",
+  "format": "exlr8",
+  "hf_repo": "bot-lab-21/Mistral-5-Nano-95B-A7B-Preview-EXLR8-rowform",
+  "commit_sha": "e84352af7cc781dd524b6c900675fa675f181132",
+  "quant_file": "manifests/exlr8-manifest-hb28.json",
+  "file_sha256": "",
+  "disk_size_gib": 53.04,
+  "effective_bpw": null,
+  "routed_bpw": null,
+  "corpus_version": "kindling-kl-eval-v1",
+  "corpus_sha256": "aa12bb4a97ac8e1456cee628bba83d580d9dbcb664e096648dfecd211addadcd",
+  "kl_mode": "topk_api_k20",
+  "runner": "openai_compatible_api",
+  "hardware": "DGX Spark",
+  "submitter": "@bot-lab-21",
+  "macro_all_kl": 0.005723,
+  "fidelity_pct": 99.43,
+  "top1_match_rate": 0.965306,
+  "by_domain": {
+    "agentic": {
+      "mean_kl": 0.003316,
+      "fidelity_pct": 99.67,
+      "rows": 7,
+      "scored_tokens": 2987,
+      "is_canary": false
+    },
+    "canary_legal": {
+      "mean_kl": 0.005784,
+      "fidelity_pct": 99.42,
+      "rows": 7,
+      "scored_tokens": 13285,
+      "is_canary": true
+    },
+    "canary_literary": {
+      "mean_kl": 0.004887,
+      "fidelity_pct": 99.51,
+      "rows": 7,
+      "scored_tokens": 13372,
+      "is_canary": true
+    },
+    "canary_scientific": {
+      "mean_kl": 0.004906,
+      "fidelity_pct": 99.51,
+      "rows": 7,
+      "scored_tokens": 13144,
+      "is_canary": true
+    },
+    "canary_syslogs": {
+      "mean_kl": 0.003214,
+      "fidelity_pct": 99.68,
+      "rows": 7,
+      "scored_tokens": 6971,
+      "is_canary": true
+    },
+    "code": {
+      "mean_kl": 0.005382,
+      "fidelity_pct": 99.46,
+      "rows": 7,
+      "scored_tokens": 2209,
+      "is_canary": false
+    },
+    "multilingual": {
+      "mean_kl": 0.005306,
+      "fidelity_pct": 99.47,
+      "rows": 7,
+      "scored_tokens": 4441,
+      "is_canary": false
+    },
+    "prose": {
+      "mean_kl": 0.003728,
+      "fidelity_pct": 99.63,
+      "rows": 7,
+      "scored_tokens": 5599,
+      "is_canary": false
+    },
+    "realmark_sessions": {
+      "mean_kl": 0.016468,
+      "fidelity_pct": 98.37,
+      "rows": 7,
+      "scored_tokens": 5469,
+      "is_canary": false
+    },
+    "reasoning": {
+      "mean_kl": 0.004238,
+      "fidelity_pct": 99.58,
+      "rows": 7,
+      "scored_tokens": 3977,
+      "is_canary": false
+    }
+  },
+  "tail_bound_method": "intersection_two_bin_lumped_lower_bound",
+  "topk_coverage_rate": 0.944132,
+  "topk_mass_coverage": 0.995895,
+  "run_digest_sha256": "87563b99b0b608aa62886f1f109c5ab9f2d0c0c66ebc886912d8f44bba04222f"
+}

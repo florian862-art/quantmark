@@ -116,6 +116,14 @@ FAMILY_DISPLAY = {
     "muse-glimmer-1.5-30b": "Muse-Glimmer-1.5-30B",
     "muse-glimmer": "Muse-Glimmer-1.5-30B",
     "muse_glimmer": "Muse-Glimmer-1.5-30B",
+    "ling-3.3-flash": "Ling-3.3-flash",
+    "ling_3.3_flash": "Ling-3.3-flash",
+    "ling3.3-flash": "Ling-3.3-flash",
+    "ling33": "Ling-3.3-flash",
+    "ling3.3": "Ling-3.3-flash",
+    "ling33-flash": "Ling-3.3-flash",
+    "ling-33-flash": "Ling-3.3-flash",
+    "ling33f": "Ling-3.3-flash",
 }
 
 SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -284,6 +292,8 @@ PUBLIC_THIRD_PARTY_FITQ_REPOS: frozenset[str] = frozenset(
         "wrldsuksgo2mars/glm-5.4-fitq2-k4",
         "wrldsuksgo2mars/glm-5.4-fitq2-3.25bpw",
         "wrldsuksgo2mars/glm-5.4-fitq2-2bpw",
+        "wrldsuksgo2mars/ling-3.3-flash-fitq2-2bpw",
+        "wrldsuksgo2mars/ling-3.3-flash-fitq2-4bpw",
     }
 )
 _HF_OWNER_REPO_RE = re.compile(r"^[a-z0-9_.-]+/[a-z0-9_.-]+$")
@@ -814,6 +824,8 @@ def _parse_teacher_short(meta: dict[str, Any]) -> str | None:
             src_dtype = "FP8/FP4"
         elif fam_hint == "mistral5-nano" or "nemochonk-nano" in repo_l:
             src_dtype = "FP8/MXFP4"
+        elif fam_hint == "ling-3.3-flash" or "ling-3.3-flash" in repo_l:
+            src_dtype = "FP8"
     short = repo.split("/")[-1]
     parts = [safe_text(short)]
     if src_dtype and comp_dtype and src_dtype != comp_dtype:

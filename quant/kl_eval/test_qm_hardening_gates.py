@@ -440,6 +440,21 @@ def test_p0_2_ds41_disk_size_unification_and_fail_closed_gates(tmp_path: Path) -
     glm54_over = dict(glm54_arm, mtp_excluded_gib=19.0, disk_size_gib=1404.870)
     assert any("exceeds the glm54 limit" in e for e in bl.validate_leaderboard_invariants({"arms": [glm54_over]}))
 
+    # Ling-3.3-flash has no teacher MTP (0.0 GiB ceiling) and bundled vision tower (< 5.0 GiB)
+    ling33_arm = {
+        "arm": "ling-3.3-flash-fitq2-4bpw",
+        "family_key": "ling-3.3-flash",
+        "trust_tier": "community",
+        "gpu_vram_gib": 266.500,
+        "ram_offload_gib": 0.0,
+        "total_footprint_gib": 266.500,
+        "disk_size_gib": 266.850,
+        "visual_excluded_gib": 0.350,
+    }
+    assert [e for e in bl.validate_leaderboard_invariants({"arms": [ling33_arm]}) if "excluded" in e or "mtp_excluded" in e] == []
+    ling33_over = dict(ling33_arm, mtp_excluded_gib=1.0, disk_size_gib=267.850)
+    assert any("exceeds the ling-3.3-flash limit" in e for e in bl.validate_leaderboard_invariants({"arms": [ling33_over]}))
+
     # Malformed / NaN / bool / overflow excluded aux values must fail closed (never silently bypass disk parity)
     for field, bad_val in (
         ("visual_excluded_gib", float("nan")),

@@ -371,7 +371,7 @@ def test_mtp_exclusion_is_limited_by_the_teacher():
     assert vs.mtp_excluded_error("glm54", 18.539) == vs.mtp_excluded_error("glm54", 18.724) == ""
     assert "exceeds the glm54 limit" in vs.mtp_excluded_error("glm54", 18.8)
     # No MTP in the teacher, or no known teacher: no credit.
-    for fam in ("gemma4-31b", "qwen3.8"):
+    for fam in ("gemma4-31b", "ling-3.3-flash", "qwen3.8"):
         assert vs.mtp_excluded_error(fam, 0.0) == vs.mtp_excluded_error(fam, None) == ""
         assert vs.mtp_excluded_error(fam, 0.1)
 
@@ -1334,4 +1334,102 @@ def test_r4_m4_fp32_interval_uncertainty_above_1e5_residual_and_direct_sum_check
         ce._compute_intersection_tail_kl_lower_bound(
             t_small, s_small, np.array([0.05]), known_small, np.array([0.2001])
         )
+
+
+def test_ling33_flash_family_registration(tmp_path: Path):
+    """Ling-3.3-flash family metadata, native FP8 teacher specs, FITQ2 allowlist, and recipes stay in lockstep."""
+    import quant.kl_eval.build_leaderboard as bl
+    import quant.kl_eval.exact_runner as er
+    import quant.kl_eval.render_card as rc
+    import quant.kl_eval.seo_and_agents as seo
+
+    assert vs.TEACHERS["ling-3.3-flash"] == (
+        "inclusionAI/Ling-3.3-flash",
+        "dc830a57e4d00d675978946b7a48f33115a6af6c",
+        "bf16",
+    )
+    assert vs.TEACHER_ALLOWED_DTYPES["ling-3.3-flash"] == {"fp8_official", "bf16"}
+    assert vs.TEACHER_MTP_PARAMS["ling-3.3-flash"] == 0
+    assert vs.mtp_excluded_limit_gib("ling-3.3-flash") == 0.0
+    assert "exceeds the ling-3.3-flash limit" in vs.mtp_excluded_error("ling-3.3-flash", 0.5)
+
+    assert er.resolve_family_key("ling-3.3-flash") == "ling-3.3-flash"
+    assert er.resolve_family_key("inclusionAI/Ling-3.3-flash") == "ling-3.3-flash"
+    for alias in ("ling-3.3-flash", "ling33", "ling3.3-flash", "ling33-flash", "ling33f"):
+        assert bl.normalize_family(alias)[0] == "ling-3.3-flash"
+        assert rc.FAMILY_DISPLAY[alias] == "Ling-3.3-flash"
+        assert seo._MODEL_ALIASES[alias] == "ling-3.3-flash"
+
+    assert "ling-3.3-flash" in bl.DEFAULT_MODEL_TABS
+    assert bl.FAMILY_FOOTPRINT_SPECS["ling-3.3-flash"]["decoder_params"] == 564_013_730_368
+    assert bl.MODEL_TEACHER_INFO["ling-3.3-flash"]["teacher_repo"] == "inclusionAI/Ling-3.3-flash"
+    assert bl.MODEL_OFFICIAL_REFS["ling-3.3-flash"]["vertical_ref"]["gpu_vram_gib"] == pytest.approx(526.897, abs=1e-3)
+    assert bl.MODEL_KV_SPECS["ling-3.3-flash"]["bytes_per_token_bf16"] == 10944.0
+    assert bl.MODEL_KV_SPECS["ling-3.3-flash"]["fixed_swa_bytes"] == 141410304
+    assert rc.is_allowed_public_fitq_repo("wrldsuksgo2mars/Ling-3.3-flash-FITQ2-2bpw")
+    assert rc.is_allowed_public_fitq_repo("wrldsuksgo2mars/Ling-3.3-flash-FITQ2-4bpw")
+
+    # End-to-end synthetic v1.1 submission validation & leaderboard ingestion with visual exclusion
+    manifest = {
+        "teacher_repo": "inclusionAI/Ling-3.3-flash",
+        "teacher_revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+        "teacher_dtype": "bf16",
+        "tokenizer_fingerprint_sha256": "a" * 64,
+        "split": "full_standard",
+        "public_pack_sha256": "b" * 64,
+        "logit_hash_spec": vs.LOGIT_HASH_SPEC,
+    }
+    receipts = []
+    for d_idx, dom in enumerate(vs.DOMAINS):
+        for r in range(21):
+            sl = "fast_core" if r < 7 else "full_extension"
+            receipts.append({
+                "row_id": f"{sl}:{d_idx * 21 + r}",
+                "domain": dom,
+                "slice": sl,
+                "scored_tokens": 1000,
+                "row_kl": 0.015,
+                "row_top1_pct": 95.0,
+                "row_logit_hash": "c" * 64,
+            })
+    payload = er.build_v1_1_submission_payload(
+        manifest=manifest,
+        model_family="ling-3.3-flash",
+        slug="ling-3.3-flash-fitq2-wrldsuksgo2mars-4bpw",
+        display_label="Ling-3.3-flash FITQ 2.0 4bpw (wrldsuksgo2mars, 4.00 bpw)",
+        provider="wrldsuksgo2mars",
+        fmt="fitq2",
+        hf_repo="wrldsuksgo2mars/Ling-3.3-flash-FITQ2-4bpw",
+        commit_sha="d2cce50ec4e5444227e3de2d3407719bfbc4fdba",
+        quant_file="fitq_manifest.json",
+        file_sha256="d" * 64,
+        disk_size_gib=266.850,
+        effective_bpw=4.057,
+        routed_bpw=4.010,
+        runner="dequant_ref_only",
+        hardware="NVIDIA GB10",
+        submitter="@tpurtell",
+        row_receipts=receipts,
+        gpu_vram_gib=266.500,
+        ram_offload_gib=0.0,
+        visual_excluded_gib=0.350,
+        suite_complete=False,
+    )
+    assert vs.validate_submission_dict(payload, where="ling33-test", check_hf=False) == []
+    sub_file = tmp_path / "fitq2-4bpw.json"
+    sub_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    rec = bl.load_community_submission(sub_file, public=True)
+    assert rec["family_key"] == "ling-3.3-flash"
+    assert rec["teacher_source_checkpoint_dtype"] == "fp8"
+    assert rec["teacher_compute_dtype"] == "bf16"
+    assert rec["gpu_vram_gib"] == pytest.approx(266.500, abs=1e-3)
+    assert rec["visual_excluded_gib"] == pytest.approx(0.350, abs=1e-3)
+    assert bl.validate_leaderboard_invariants({"arms": [rec]}) == []
+    assert "repro_cmd" not in rec
+    recipes = bl._build_serving_recipes(rec)
+    assert len(recipes) == 1
+    assert recipes[0]["id"] == "ling-3.3-flash-fitq2-card"
+    assert recipes[0]["engine"] == "HuggingFace Card"
+    assert "cuteafd" not in recipes[0]["summary"].lower()
+
 

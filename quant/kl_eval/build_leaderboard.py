@@ -94,6 +94,14 @@ FAMILY_BUCKET_MAP = {
     "muse-glimmer-1.5-30b": ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B"),
     "muse-glimmer": ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B"),
     "muse_glimmer": ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B"),
+    "ling-3.3-flash": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling_3.3_flash": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling3.3-flash": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling33": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling3.3": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling33-flash": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling-33-flash": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
+    "ling33f": ("ling-3.3-flash", "Ling-3.3-flash", "Ling-3.3-flash"),
     "llama4": ("llama4", "Llama-4-Scout", "Llama-4-Scout"),
     "qwen3.5": ("qwen35", "Qwen3.5-72B", "Qwen3.5-72B"),
     "minimax": ("minimax", "MiniMax-M2.5", "MiniMax-M2.5"),
@@ -240,6 +248,18 @@ MODEL_TEACHER_INFO: dict[str, dict[str, str]] = {
         "explainer": (
             "Scored token-for-token against native BF16 meta-models/Muse-Glimmer-1.5-30B teacher logits across "
             "the frozen QuantMark v1.0 multi-domain corpus and fast_core 10-domain prefix of full_standard."
+        ),
+    },
+    "ling-3.3-flash": {
+        "display_name": "Ling-3.3-flash",
+        "short_name": "Ling-3.3-flash",
+        "teacher_repo": "inclusionAI/Ling-3.3-flash",
+        "teacher_precision": "Native FP8 (BF16 compute)",
+        "arch_summary": "564B-A25B hybrid KDA + MLA/CSA sparse MoE (72L: 63 KDA + 9 MLA, 512 experts)",
+        "explainer": (
+            "Scored token-for-token against native FP8 inclusionAI/Ling-3.3-flash (BF16 compute) teacher logits across "
+            "the frozen QuantMark v1.0 multi-domain corpus and fast_core 10-domain prefix of full_standard. "
+            "Lower Macro KL (higher Fidelity %) means closer teacher agreement."
         ),
     },
 }
@@ -391,6 +411,25 @@ MODEL_OFFICIAL_REFS: dict[str, dict[str, Any]] = {
             "total_bpw": 5.359,
         },
     },
+    "ling-3.3-flash": {
+        "top_line": {
+            "label": "Official Native FP8",
+            "repo": "inclusionAI/Ling-3.3-flash",
+            "precision": "Native FP8",
+            "fidelity_pct": 100.0,
+            "kl": 0.0,
+        },
+        "vertical_ref": {
+            "label": "Official Native FP8",
+            "repo": "inclusionAI/Ling-3.3-flash",
+            "revision": "dc830a57e4",
+            "precision": "Native FP8",
+            "gpu_vram_gib": 526.897,
+            "total_footprint_gib": 526.897,
+            "gpu_bpw": 8.025,
+            "total_bpw": 8.025,
+        },
+    },
 }
 
 DEFAULT_SWEET_SPOT_SPEC: dict[str, Any] = {
@@ -458,6 +497,12 @@ MODEL_SWEET_SPOT: dict[str, dict[str, Any]] = {
         "max_gpu_bpw": 3.892,
         "min_fidelity_pct": 80.0,
         "rule_text": "<= 90% of Official Native FP8/FP4 decoder (<= 250.0 GiB GPU / <= 3.89 bpw) and >= 80% fidelity",
+    },
+    "ling-3.3-flash": {
+        "mode": "bpw",
+        "max_gpu_bpw": 6.0,
+        "min_fidelity_pct": 80.0,
+        "rule_text": "<= 6.0 GPU bpw and >= 80% fidelity (hides near-base Q6/Q8/FP8 and broken ultra-low-bit quants)",
     },
 }
 
@@ -569,6 +614,15 @@ MODEL_KV_SPECS: dict[str, dict[str, Any]] = {
         "source": "estimated",
         "source_label": "Estimated from HF config.json BF16 KV (40,960 B/tok global k=v + 0.78 GiB SWA-1024)",
     },
+    # 9 global MLA+CSA layers x ((512 latent + 64 rope) * 2 B + 128 * 2 B / 4 pooled indexer) = 10,944 B/tok;
+    # 63 KDA linear-attention layers hold a fixed per-request BF16 recurrent + conv1d state of 141,410,304 B (0.13 GiB).
+    "ling-3.3-flash": {
+        "bytes_per_token_bf16": 10944.0,
+        "fixed_swa_bytes": 141410304,
+        "native_max_ctx": 1048576,
+        "source": "estimated",
+        "source_label": "Estimated from HF config.json BF16 KV (10,944 B/tok 9 MLA+CSA layers + 0.13 GiB fixed 63-layer KDA state)",
+    },
 }
 
 
@@ -628,7 +682,7 @@ def _is_arm_in_sweet_spot(arm: dict[str, Any], spec: dict[str, Any]) -> bool:
                 pass
     return True
 
-DEFAULT_MODEL_TABS = ("qwen4", "qwen38", "ds41", "glm53", "glm54", "gemma4-26b", "gemma4-31b", "muse-glimmer-30b", "kimi", "glm53-full", "mistral5-nano", "mistral5-flash")
+DEFAULT_MODEL_TABS = ("qwen4", "qwen38", "ds41", "glm53", "glm54", "gemma4-26b", "gemma4-31b", "muse-glimmer-30b", "kimi", "glm53-full", "mistral5-nano", "mistral5-flash", "ling-3.3-flash")
 
 # Kindling AI brand SVGs (embedded fallbacks keep standalone public exports 100% self-contained)
 KINDLING_FAVICON_SVG = (
@@ -1075,10 +1129,14 @@ def build_models_index(
             src_dt = "fp8/fp4"
         elif not src_dt and fk == "mistral5-nano":
             src_dt = "fp8/mxfp4"
+        elif not src_dt and fk == "ling-3.3-flash":
+            src_dt = "fp8"
         if fk == "ds41" and src_dt.lower() in ("", "fp8/fp4", "fp8_fp4_official"):
             teacher_prec = reg.get("teacher_precision") or "Native FP8/FP4 (BF16 compute)"
         elif fk == "mistral5-nano" and src_dt.lower() in ("", "fp8/mxfp4", "fp8_mxfp4_official"):
             teacher_prec = reg.get("teacher_precision") or "Native FP8 + MXFP4 (BF16 compute)"
+        elif fk == "ling-3.3-flash" and src_dt.lower() in ("", "fp8", "fp8_official"):
+            teacher_prec = reg.get("teacher_precision") or "Native FP8 (BF16 compute)"
         elif src_dt and comp_dt and src_dt.lower() != comp_dt.lower():
             teacher_prec = f"Native {src_dt.upper()} ({comp_dt.upper()} compute)"
         elif src_dt:
@@ -1089,6 +1147,8 @@ def build_models_index(
                 teacher_prec = "Native BF16"
             elif low_dt == "fp8":
                 teacher_prec = "Native FP8"
+            elif low_dt == "fp8_official":
+                teacher_prec = "Native FP8 (BF16 compute)"
             elif low_dt == "fp8_fp4_official":
                 teacher_prec = "Native FP8/FP4 (BF16 compute)"
             elif low_dt == "fp8_mxfp4_official":
@@ -1275,6 +1335,8 @@ def normalize_family(raw_family: str, arm_name: str = "", teacher_id: str = "") 
             return None
         if "inkling" in k:
             return FAMILY_BUCKET_MAP["inkling2"]
+        if "ling-3.3" in k or "ling3.3" in k or "ling33" in k or "ling-33" in k:
+            return FAMILY_BUCKET_MAP["ling-3.3-flash"]
         return None
 
     # 1. Check pinned teacher_id & raw_family first (preferring explicit 31b/26b disambiguation on gemma4)
@@ -3300,7 +3362,7 @@ def _build_serving_recipes(rec: dict[str, Any]) -> list[dict[str, Any]]:
             cmd=f"llama-server -hf {hf_sel} -ngl 99 -fa on -c 32768 --port 8080",
         ),
     ]
-    if fam in ("ds41", "glm53", "glm54"):
+    if fam in ("ds41", "glm53", "glm54", "ling-3.3-flash"):
         recipes.append(
             _recipe(
                 rid=f"{fam}-gguf-ik-llamacpp",
@@ -3336,7 +3398,7 @@ def _build_serving_recipes(rec: dict[str, Any]) -> list[dict[str, Any]]:
             cmd=f"lms get {repo or '<owner>/<repo>'}",
         )
     )
-    if fam not in ("ds41", "glm53", "glm54"):
+    if fam not in ("ds41", "glm53", "glm54", "ling-3.3-flash"):
         recipes.append(
             _recipe(
                 rid=f"{fam}-gguf-ollama",
@@ -3573,6 +3635,8 @@ def load_arm_record(
             teacher_src_dtype = "fp8/fp4"
         elif fam_key == "mistral5-nano":
             teacher_src_dtype = "fp8/mxfp4"
+        elif fam_key == "ling-3.3-flash":
+            teacher_src_dtype = "fp8"
     teacher_comp_dtype = str(meta.get("teacher_compute_dtype") or teacher_dtype)
     ple_container = str(meta.get("ple_container") or "")
     ple_precision = str(meta.get("ple_precision") or "")
@@ -4150,9 +4214,13 @@ def load_community_submission(
         "teacher_repo": teacher_repo,
         "teacher_dtype": str(d.get("teacher_dtype") or "bf16"),
         "teacher_source_checkpoint_dtype": (
-            "fp8/fp4" if fam_key == "ds41" else ("fp8/mxfp4" if fam_key == "mistral5-nano" else "")
+            "fp8/fp4" if fam_key == "ds41" else (
+                "fp8/mxfp4" if fam_key == "mistral5-nano" else (
+                    "fp8" if fam_key == "ling-3.3-flash" else ""
+                )
+            )
         ),
-        "teacher_compute_dtype": "bf16" if str(d.get("teacher_dtype") or "").lower() in ("fp8_fp4_official", "fp8_mxfp4_official") else str(d.get("teacher_dtype") or "bf16"),
+        "teacher_compute_dtype": "bf16" if str(d.get("teacher_dtype") or "").lower() in ("fp8_fp4_official", "fp8_mxfp4_official", "fp8_official") else str(d.get("teacher_dtype") or "bf16"),
         "top1_pct": {sub_slice: round(top1_rate * 100.0, 2)} if top1_rate is not None else {},
         "has_full": has_full_sub,
         "has_fast": not has_full_sub,
@@ -13255,6 +13323,13 @@ FAMILY_FOOTPRINT_SPECS: dict[str, dict[str, Any]] = {
         "has_host_offload_table": False,
         "decoder_params": 27_854_794_240,
         "total_params": 27_854_794_240,
+        "host_table_gib_bounds": (0.0, 0.0),
+        "bpw_mode": "total",
+    },
+    "ling-3.3-flash": {
+        "has_host_offload_table": False,
+        "decoder_params": 564_013_730_368,
+        "total_params": 564_013_730_368,
         "host_table_gib_bounds": (0.0, 0.0),
         "bpw_mode": "total",
     },

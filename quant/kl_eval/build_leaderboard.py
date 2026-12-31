@@ -7533,8 +7533,13 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       prose:   { label: "Prose", colLabel: "Prose Fidelity / KL", colSub: "Prose domain", chartLabel: "Prose Quality", hint: "Ranking by <strong>Prose</strong> fidelity." },
       worst:   { label: "Worst Floor", colLabel: "Worst Floor / KL", colSub: "Weakest of 10 domains", chartLabel: "Worst-Domain Floor", hint: "Ranking by <strong>Worst-Domain Floor</strong> (highest KL across all 10 domains; exposes uneven calibration)." },
     };
+    function normalizeStrengthMode(mode) {
+      return (typeof mode === "string" && Object.prototype.hasOwnProperty.call(STRENGTH_META, mode))
+        ? mode
+        : "overall";
+    }
     function strengthMeta(mode = state.strengthMode) {
-      return STRENGTH_META[mode] || STRENGTH_META.overall;
+      return STRENGTH_META[normalizeStrengthMode(mode)];
     }
     function pillKlFromSlice(s, pillKey) {
       if (!s) return null;
@@ -7561,7 +7566,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       return (d && isNum(d.mean_kl)) ? Number(d.mean_kl) : null;
     }
     function strengthMetric(arm, mode = state.strengthMode) {
-      const m = STRENGTH_META[mode] ? mode : "overall";
+      const m = normalizeStrengthMode(mode);
       const meta = STRENGTH_META[m];
       const s = arm ? primarySlice(arm) : null;
       if (!s) return { mode: m, label: meta.label, kl: null, fid: null, worstDomainKey: null, worstDomainLabel: "", missing: true };
@@ -12804,7 +12809,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       renderTable();
     }
     function setStrengthMode(mode) {
-      const next = STRENGTH_META[mode] ? mode : "overall";
+      const next = normalizeStrengthMode(mode);
       state.strengthMode = next;
       if (state.sortKey !== "kl" && state.sortKey !== "qm") {
         state.sortKey = "kl";
@@ -13169,7 +13174,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (rankRaw === "kl") state.rankMode = "kl";
         else if (rankRaw === "qmscore") state.rankMode = "qmscore";
         if (layoutRaw === "flat") state.layoutMode = "flat";
-        if (strengthRaw && STRENGTH_META[strengthRaw]) state.strengthMode = strengthRaw;
+        state.strengthMode = normalizeStrengthMode(strengthRaw);
         if (!found && (hwRaw || modeRaw === "hardware")) {
           state.browseMode = "hardware";
           const parsed = parseHardwareParam(hwRaw);

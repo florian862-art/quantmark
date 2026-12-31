@@ -3736,11 +3736,51 @@ def test_c460_sort_by_strength_ui_and_modes(tmp_path: Path) -> None:
             code_row_txt = page.locator('#hw-tier-sec-24gb tbody tr[data-slug="qwen4-code-king"]').inner_text()
             assert "Legal" in code_row_txt
 
-            # Flat All Quants + URL hash boot directly into strength=code
+            # Flat All Quants + URL hash boot directly into all seven valid modes
+            expected_valid_top = {
+                "overall": "qwen4-floor-king",
+                "code": "qwen4-code-king",
+                "agent": "qwen4-long-agent",
+                "long": "qwen4-long-agent",
+                "reason": "qwen4-long-agent",
+                "prose": "qwen4-long-agent",
+                "worst": "qwen4-floor-king",
+            }
+            for valid_mode, expected_first in expected_valid_top.items():
+                page.goto("about:blank")
+                page.goto(
+                    f"http://127.0.0.1:{port}/#model=qwen4&layout=flat&rank=kl&strength={valid_mode}",
+                    wait_until="networkidle",
+                    timeout=30000,
+                )
+                page.wait_for_timeout(200)
+                active_btn = page.locator('#strength-group .strength-btn.active')
+                assert active_btn.count() == 1
+                assert active_btn.first.get_attribute("data-strength") == valid_mode
+                assert page.locator('#table-body tr[data-slug]').count() == 3
+                assert page.locator('#table-body tr[data-slug]').first.get_attribute("data-slug") == expected_first
+                assert "Failed to load leaderboard data" not in page.locator("body").inner_text()
+            page.goto("about:blank")
             page.goto(f"http://127.0.0.1:{port}/#model=qwen4&layout=flat&strength=code", wait_until="networkidle", timeout=30000)
-            page.wait_for_timeout(250)
-            assert page.locator('#table-body tr[data-slug]').first.get_attribute("data-slug") == "qwen4-code-king"
+            page.wait_for_timeout(200)
             assert "code fidelity / kl" in page.locator("#kl-th-label").inner_text().lower()
+
+            # Negative hash tests: Object.prototype keys & ordinary unknown values must safely fall back to Overall
+            for bad_mode in ("__proto__", "constructor", "toString", "garbage"):
+                page.goto("about:blank")
+                page.goto(
+                    f"http://127.0.0.1:{port}/#model=qwen4&layout=flat&rank=kl&strength={bad_mode}",
+                    wait_until="networkidle",
+                    timeout=30000,
+                )
+                page.wait_for_timeout(200)
+                active_btn = page.locator('#strength-group .strength-btn.active')
+                assert active_btn.count() == 1, f"Missing active button for bad strength={bad_mode}"
+                assert active_btn.first.get_attribute("data-strength") == "overall", f"Expected overall for {bad_mode}"
+                assert page.locator('#table-body tr[data-slug]').count() == 3, f"Missing rows for {bad_mode}"
+                assert page.locator('#table-body tr[data-slug]').first.get_attribute("data-slug") == "qwen4-floor-king"
+                assert "Failed to load leaderboard data" not in page.locator("body").inner_text()
+
             assert not errs, f"Desktop errors: {errs}"
             ctx.close()
 

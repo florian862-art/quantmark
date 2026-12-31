@@ -111,6 +111,12 @@ FAMILY_DISPLAY = {
     "mistral-5-nano": "Mistral-5-Nano-95B",
     "mistral-5-nano-95b": "Mistral-5-Nano-95B",
     "nemochonk-nano": "Mistral-5-Nano-95B",
+    "mistral5-flash": "Mistral-5-Flash-422B",
+    "mistral5_flash": "Mistral-5-Flash-422B",
+    "mistral-5-flash": "Mistral-5-Flash-422B",
+    "mistral-5-flash-422b": "Mistral-5-Flash-422B",
+    "nemochonk-flash": "Mistral-5-Flash-422B",
+    "nemochonk_flash": "Mistral-5-Flash-422B",
     "muse-glimmer-30b": "Muse-Glimmer-1.5-30B",
     "muse_glimmer_30b": "Muse-Glimmer-1.5-30B",
     "muse-glimmer-1.5-30b": "Muse-Glimmer-1.5-30B",
@@ -284,6 +290,8 @@ PUBLIC_THIRD_PARTY_FITQ_REPOS: frozenset[str] = frozenset(
         "wrldsuksgo2mars/glm-5.4-fitq2-k4",
         "wrldsuksgo2mars/glm-5.4-fitq2-3.25bpw",
         "wrldsuksgo2mars/glm-5.4-fitq2-2bpw",
+        "wrldsuksgo2mars/nemochonk-flash-422b-a24b-preview-fitq2-2.75bpw",
+        "wrldsuksgo2mars/nemochonk-flash-422b-a24b-preview-fitq2-3.4bpw-no-zeros",
     }
 )
 _HF_OWNER_REPO_RE = re.compile(r"^[a-z0-9_.-]+/[a-z0-9_.-]+$")
@@ -814,6 +822,8 @@ def _parse_teacher_short(meta: dict[str, Any]) -> str | None:
             src_dtype = "FP8/FP4"
         elif fam_hint == "mistral5-nano" or "nemochonk-nano" in repo_l:
             src_dtype = "FP8/MXFP4"
+        elif fam_hint == "mistral5-flash" or "nemochonk-flash" in repo_l:
+            src_dtype = "BF16/MXFP4"
     short = repo.split("/")[-1]
     parts = [safe_text(short)]
     if src_dtype and comp_dtype and src_dtype != comp_dtype:

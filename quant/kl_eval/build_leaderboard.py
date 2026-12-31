@@ -77,7 +77,13 @@ FAMILY_BUCKET_MAP = {
     "mistral-5-nano-95b": ("mistral5-nano", "Mistral-5-Nano-95B", "Mistral-5-Nano-95B"),
     "nemochonk-nano": ("mistral5-nano", "Mistral-5-Nano-95B", "Mistral-5-Nano-95B"),
     "mistral5-flash": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
+    "mistral5_flash": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
     "mistral-5-flash": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
+    "mistral-5-flash-422b": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
+    "nemochonk-flash": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
+    "nemochonk_flash": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
+    "nemochonk-flash-422b": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
+    "nemochonk-flash-422b-a24b-preview": ("mistral5-flash", "Mistral-5-Flash-422B", "Mistral-5-Flash-422B"),
     "gemma4": ("gemma4-26b", "Gemma-4-26B-A4B", "Gemma-4-26B-A4B"),
     "gemma-4": ("gemma4-26b", "Gemma-4-26B-A4B", "Gemma-4-26B-A4B"),
     "gemma4-26b": ("gemma4-26b", "Gemma-4-26B-A4B", "Gemma-4-26B-A4B"),
@@ -201,11 +207,11 @@ MODEL_TEACHER_INFO: dict[str, dict[str, str]] = {
     "mistral5-flash": {
         "display_name": "Mistral-5-Flash-422B",
         "short_name": "Mistral-5-Flash",
-        "teacher_repo": "mistralai/Mistral-5-Flash-422B",
-        "teacher_precision": "Native FP8 / BF16",
-        "arch_summary": "422B sparse MoE teacher",
+        "teacher_repo": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+        "teacher_precision": "Native BF16 + MXFP4 (BF16 compute)",
+        "arch_summary": "422B-A24B hybrid GDP + DSA sparse MoE (92 sublayers / 52 blocks, 512 experts)",
         "explainer": (
-            "Scored token-for-token against native Mistral-5-Flash-422B teacher logits across "
+            "Scored token-for-token against native BF16+MXFP4 mistralai/NemoChonk-Flash-422B-A24B-Preview (BF16 compute) teacher logits across "
             "the frozen QuantMark v1.0 multi-domain corpus and fast_core 10-domain prefix of full_standard."
         ),
     },
@@ -372,6 +378,25 @@ MODEL_OFFICIAL_REFS: dict[str, dict[str, Any]] = {
             "total_bpw": 4.880,
         },
     },
+    "mistral5-flash": {
+        "top_line": {
+            "label": "Official Native BF16+MXFP4",
+            "repo": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+            "precision": "Native BF16+MXFP4",
+            "fidelity_pct": 100.0,
+            "kl": 0.0,
+        },
+        "vertical_ref": {
+            "label": "Official Native BF16+MXFP4",
+            "repo": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+            "revision": "5941d164b2",
+            "precision": "Native BF16+MXFP4",
+            "gpu_vram_gib": 231.286,
+            "total_footprint_gib": 231.286,
+            "gpu_bpw": 4.705,
+            "total_bpw": 4.705,
+        },
+    },
     "ds41": {
         "top_line": {
             "label": "Official Native FP8/FP4",
@@ -450,6 +475,14 @@ MODEL_SWEET_SPOT: dict[str, dict[str, Any]] = {
         "max_gpu_bpw": 4.392,
         "min_fidelity_pct": 80.0,
         "rule_text": "<= 90% of Official Native FP8+MXFP4 decoder (<= 48.7 GiB / <= 4.39 bpw) and >= 80% fidelity",
+    },
+    "mistral5-flash": {
+        "mode": "ratio_of_base",
+        "max_base_ratio": 0.90,
+        "max_gpu_vram_gib": 208.16,
+        "max_gpu_bpw": 4.235,
+        "min_fidelity_pct": 80.0,
+        "rule_text": "<= 90% of Official Native BF16+MXFP4 decoder (<= 208.2 GiB / <= 4.24 bpw) and >= 80% fidelity",
     },
     "ds41": {
         "mode": "ratio_of_base",
@@ -1075,10 +1108,14 @@ def build_models_index(
             src_dt = "fp8/fp4"
         elif not src_dt and fk == "mistral5-nano":
             src_dt = "fp8/mxfp4"
+        elif not src_dt and fk == "mistral5-flash":
+            src_dt = "bf16/mxfp4"
         if fk == "ds41" and src_dt.lower() in ("", "fp8/fp4", "fp8_fp4_official"):
             teacher_prec = reg.get("teacher_precision") or "Native FP8/FP4 (BF16 compute)"
         elif fk == "mistral5-nano" and src_dt.lower() in ("", "fp8/mxfp4", "fp8_mxfp4_official"):
             teacher_prec = reg.get("teacher_precision") or "Native FP8 + MXFP4 (BF16 compute)"
+        elif fk == "mistral5-flash" and src_dt.lower() in ("", "bf16/mxfp4", "bf16_mxfp4_official"):
+            teacher_prec = reg.get("teacher_precision") or "Native BF16 + MXFP4 (BF16 compute)"
         elif src_dt and comp_dt and src_dt.lower() != comp_dt.lower():
             teacher_prec = f"Native {src_dt.upper()} ({comp_dt.upper()} compute)"
         elif src_dt:
@@ -1093,6 +1130,8 @@ def build_models_index(
                 teacher_prec = "Native FP8/FP4 (BF16 compute)"
             elif low_dt == "fp8_mxfp4_official":
                 teacher_prec = "Native FP8 + MXFP4 (BF16 compute)"
+            elif low_dt == "bf16_mxfp4_official":
+                teacher_prec = "Native BF16 + MXFP4 (BF16 compute)"
             else:
                 teacher_prec = comp_dt
         else:
@@ -1258,9 +1297,9 @@ def normalize_family(raw_family: str, arm_name: str = "", teacher_id: str = "") 
             return FAMILY_BUCKET_MAP["glm53-full"]
         if "qwen3.8" in k or "qwen38" in k:
             return FAMILY_BUCKET_MAP["qwen38"]
-        if "mistral-5-nano" in k or "mistral5-nano" in k:
+        if "mistral-5-nano" in k or "mistral5-nano" in k or "nemochonk-nano" in k:
             return FAMILY_BUCKET_MAP["mistral5-nano"]
-        if "mistral-5-flash" in k or "mistral5-flash" in k:
+        if "mistral-5-flash" in k or "mistral5-flash" in k or "mistral5_flash" in k or "nemochonk-flash" in k or "nemochonk_flash" in k:
             return FAMILY_BUCKET_MAP["mistral5-flash"]
         if "gemma-4" in k or "gemma4" in k:
             if "31b" in k:
@@ -3300,7 +3339,7 @@ def _build_serving_recipes(rec: dict[str, Any]) -> list[dict[str, Any]]:
             cmd=f"llama-server -hf {hf_sel} -ngl 99 -fa on -c 32768 --port 8080",
         ),
     ]
-    if fam in ("ds41", "glm53", "glm54"):
+    if fam in ("ds41", "glm53", "glm54", "mistral5-flash"):
         recipes.append(
             _recipe(
                 rid=f"{fam}-gguf-ik-llamacpp",
@@ -3336,7 +3375,7 @@ def _build_serving_recipes(rec: dict[str, Any]) -> list[dict[str, Any]]:
             cmd=f"lms get {repo or '<owner>/<repo>'}",
         )
     )
-    if fam not in ("ds41", "glm53", "glm54"):
+    if fam not in ("ds41", "glm53", "glm54", "mistral5-flash"):
         recipes.append(
             _recipe(
                 rid=f"{fam}-gguf-ollama",
@@ -3573,6 +3612,8 @@ def load_arm_record(
             teacher_src_dtype = "fp8/fp4"
         elif fam_key == "mistral5-nano":
             teacher_src_dtype = "fp8/mxfp4"
+        elif fam_key == "mistral5-flash":
+            teacher_src_dtype = "bf16/mxfp4"
     teacher_comp_dtype = str(meta.get("teacher_compute_dtype") or teacher_dtype)
     ple_container = str(meta.get("ple_container") or "")
     ple_precision = str(meta.get("ple_precision") or "")
@@ -4150,9 +4191,13 @@ def load_community_submission(
         "teacher_repo": teacher_repo,
         "teacher_dtype": str(d.get("teacher_dtype") or "bf16"),
         "teacher_source_checkpoint_dtype": (
-            "fp8/fp4" if fam_key == "ds41" else ("fp8/mxfp4" if fam_key == "mistral5-nano" else "")
+            "fp8/fp4" if fam_key == "ds41" else (
+                "fp8/mxfp4" if fam_key == "mistral5-nano" else (
+                    "bf16/mxfp4" if fam_key == "mistral5-flash" else ""
+                )
+            )
         ),
-        "teacher_compute_dtype": "bf16" if str(d.get("teacher_dtype") or "").lower() in ("fp8_fp4_official", "fp8_mxfp4_official") else str(d.get("teacher_dtype") or "bf16"),
+        "teacher_compute_dtype": "bf16" if str(d.get("teacher_dtype") or "").lower() in ("fp8_fp4_official", "fp8_mxfp4_official", "bf16_mxfp4_official") else str(d.get("teacher_dtype") or "bf16"),
         "top1_pct": {sub_slice: round(top1_rate * 100.0, 2)} if top1_rate is not None else {},
         "has_full": has_full_sub,
         "has_fast": not has_full_sub,
@@ -13361,6 +13406,13 @@ FAMILY_FOOTPRINT_SPECS: dict[str, dict[str, Any]] = {
         "has_host_offload_table": False,
         "decoder_params": 95_192_439_007,
         "total_params": 95_192_439_007,
+        "host_table_gib_bounds": (0.0, 0.0),
+        "bpw_mode": "total",
+    },
+    "mistral5-flash": {
+        "has_host_offload_table": False,
+        "decoder_params": 422_234_747_435,
+        "total_params": 422_234_747_435,
         "host_table_gib_bounds": (0.0, 0.0),
         "bpw_mode": "total",
     },

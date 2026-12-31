@@ -410,6 +410,104 @@ def test_mlx_qwen4_moe_experts_and_ngram_table(tmp_path, monkeypatch, form):
         er.make_mlx_row_logit_fn(d, device="cpu", qwen4_norms="1+w")
 
 
+NEMOTRON = dict(hidden_size=128, intermediate_size=96, num_hidden_layers=3, hybrid_override_pattern="ME*", vocab_size=V,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=32, mamba_num_heads=8, mamba_head_dim=32,
+                ssm_state_size=16, conv_kernel=4, expand=2, n_groups=2, n_routed_experts=4, n_shared_experts=1,
+                num_experts_per_tok=2, moe_intermediate_size=160, moe_shared_expert_intermediate_size=192,
+                n_group=1, topk_group=1, tie_word_embeddings=False, pad_token_id=0, bos_token_id=1, eos_token_id=2)
+
+
+def _tiny_mlx_nemotron_h(d, form):
+    """Write a small mlx-lm style Nemotron-H folder; return the reference model with the same weights and the folder's tensors."""
+    pytest.importorskip("transformers.models.nemotron_h")
+    d.mkdir()
+    cfg = {"architectures": ["NemotronHForCausalLM"], "model_type": "nemotron_h", **NEMOTRON}
+    (d / "config.json").write_text(json.dumps(cfg))
+    torch.manual_seed(0)
+    ref = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
+    fp32 = {n for n, t in ref.state_dict().items() if t.dtype == torch.float32}
+    ref = type(ref)._from_config(ref.config, dtype=torch.bfloat16).eval()
+    rng = np.random.default_rng(0)
+    out, trellis, stacks = {}, {}, {}
+    with torch.no_grad():
+        for name, t in ref.state_dict().items():
+            if t.is_floating_point() and t.ndim > 1:
+                t.normal_(0, 0.05)
+            mlx = name.replace("model.", "backbone.", 1)
+            if ".mixer.experts." in name:
+                pfx, leaf = mlx.split(".experts.")
+                mod = f"{pfx}.switch_mlp.{ {'up_proj': 'fc1', 'down_proj': 'fc2'}[leaf] }"
+                if form == "tcq":
+                    t.copy_(_put_tcq(out, trellis, mod, tuple(t.shape), rng))
+                else:
+                    stacks[mod] = t
+            elif name.endswith("conv1d.weight"):
+                out[mlx] = t.transpose(1, 2).clone()  # MLX keeps the channels last
+            elif name.endswith("e_score_correction_bias"):
+                t.copy_(torch.tensor([0.1, -0.2, 0.3, -0.4]))  # exact only in FP32
+                out[mlx] = t.clone()
+            elif name.endswith(("q_proj.weight", "embeddings.weight", "lm_head.weight")):
+                stacks[mlx.removesuffix(".weight")] = t
+            else:
+                out[mlx] = t.clone()
+        for mod, t in stacks.items():
+            codes, s, b = quantize_np(t.float().reshape(-1, t.shape[-1]).numpy(), 4, 32)
+            packed = pack_mlx(codes, 4)
+            s, b = torch.from_numpy(s), torch.from_numpy(b)
+            t.copy_(dequant_mlx_affine(packed, s, b, bits=4, group_size=32, dtype=torch.bfloat16).reshape(t.shape))
+            lead = t.shape[:-1]
+            out.update({f"{mod}.weight": torch.from_numpy(packed.view(np.int32).copy()).reshape(*lead, -1),
+                        f"{mod}.scales": s.reshape(*lead, -1), f"{mod}.biases": b.reshape(*lead, -1)})
+    save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
+    (d / "config.json").write_text(json.dumps({**cfg, "quantization": {"bits": 4, "group_size": 32}, "trellis": trellis}))
+    return ref, out, fp32
+
+
+@pytest.mark.parametrize("form", ["affine", "tcq"])
+def test_mlx_nemotron_h_names_experts_and_fp32_router(tmp_path, form):
+    """``backbone.`` names, experts as ``switch_mlp.fc1`` / ``.fc2``, and the router stays in FP32."""
+    d = tmp_path / "n"
+    ref, out, fp32 = _tiny_mlx_nemotron_h(d, form)
+    assert {n.rpartition("mixer.")[2] for n in fp32} == {"gate.weight", "gate.e_score_correction_bias"}
+    ids, pos = np.arange(3, 43, dtype=np.int64), np.array([5, 17, 38])
+    run, close = er.make_mlx_row_logit_fn(d, device="cpu")
+    got = run(ids, pos)
+    close()
+    assert torch.equal(got, _logits(ref, ids)[torch.from_numpy(pos)])
+
+    model = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
+    _materialize(model, MLXAdapter(d))
+    want = ref.state_dict()
+    for name, t in model.state_dict().items():
+        assert t.dtype == want[name].dtype and torch.equal(t, want[name]), name
+
+    save_file({**{k: v.contiguous() for k, v in out.items()}, "backbone.layers.0.mixer.other.weight": torch.zeros(4, 4)},
+              str(d / "model.safetensors"))
+    with pytest.raises(ValueError, match="unmapped decoder tensor.*mixer.other.weight"):
+        er.make_mlx_row_logit_fn(d, device="cpu")
+
+    out = {k: v for k, v in out.items() if ".switch_mlp.fc2." not in k}
+    save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
+    cfg = json.loads((d / "config.json").read_text())
+    cfg["trellis"] = {k: n for k, n in cfg["trellis"].items() if not k.endswith("fc2")}
+    (d / "config.json").write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="missing .* required decoder weight"):
+        er.make_mlx_row_logit_fn(d, device="cpu")
+
+
+@pytest.mark.parametrize("fmt, model_type", [("utq", "nemotron_h"), ("mlx", "nemotron_h_other")])
+def test_nemotron_h_names_are_for_its_mlx_folders_only(tmp_path, fmt, model_type):
+    """Another format or another family never reads the ``backbone.`` names."""
+    d = tmp_path / "n"
+    _tiny_mlx_nemotron_h(d, "affine")
+    model = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
+    model.config.model_type = model_type
+    adapter = MLXAdapter(d)
+    adapter.format_name = fmt
+    with pytest.raises(ValueError, match="missing .* required decoder weight.*model.embeddings.weight"):
+        _materialize(model, adapter)
+
+
 def _norm_model(cls_name, fmt, stored):
     """One-norm skeleton, and an adapter whose folder has a converted conv1d and this stored norm weight."""
     def init(self):

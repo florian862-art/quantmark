@@ -842,6 +842,21 @@ def _utq_key_candidates(skel_key: str) -> list[str]:
     return cands
 
 
+_MLX_NEMOTRON_H_EXPERT_LEAVES = {"up_proj": "fc1", "down_proj": "fc2"}
+
+
+def _mlx_nemotron_h_key(skel_key: str) -> str:
+    """Name of a transformers Nemotron-H tensor in an MLX folder.
+
+    mlx-lm keeps NVIDIA's ``backbone.`` prefix and stacks the experts as ``switch_mlp.fc1`` (up) and ``.fc2`` (down)."""
+    if not skel_key.startswith("model."):
+        return skel_key
+    pfx, sep, leaf = f"backbone.{skel_key[len('model.'):]}".rpartition(".mixer.experts.")
+    if sep:
+        return f"{pfx}.mixer.switch_mlp.{_MLX_NEMOTRON_H_EXPERT_LEAVES.get(leaf, leaf)}.weight"
+    return leaf
+
+
 def _set_submodule_tensor(
     model: Any,
     full_name: str,
@@ -1149,6 +1164,14 @@ def _materialize_utq_adapter_into_skeleton(
     split_3d_layer_pfx: str | None = None
     active_cpu_leaves: set[str] = set(cpu_offload_leaves or ())
     is_mlx = getattr(adapter, "format_name", "") == "mlx"
+    is_nemotron_h = is_mlx and getattr(getattr(model, "config", None), "model_type", "") == "nemotron_h"
+
+    def _candidates(skel_key: str) -> list[str]:
+        return [_mlx_nemotron_h_key(skel_key)] if is_nemotron_h else _utq_key_candidates(skel_key)
+
+    def _dtype_for(meta_t: Any) -> Any:
+        # transformers keeps the router and its score correction in FP32 (``_keep_in_fp32_modules_strict``).
+        return torch.float32 if is_nemotron_h and meta_t.dtype == torch.float32 else dtype
 
     def _load(key: str, dev: Any, shape: tuple[int, ...] | None, as_dtype: Any = dtype) -> torch.Tensor:
         if not (is_mlx and shape):
@@ -1196,7 +1219,7 @@ def _materialize_utq_adapter_into_skeleton(
         as_dtype: Any = dtype,
     ) -> torch.Tensor | None:
         nonlocal split_3d_layer_pfx
-        for cand in _utq_key_candidates(skel_key):
+        for cand in _candidates(skel_key):
             if cand in adapter_keys:
                 consumed_adapter_keys.add(cand)
                 return _load(cand, target_dev, meta_shape, as_dtype)
@@ -1313,7 +1336,7 @@ def _materialize_utq_adapter_into_skeleton(
         shifted = type(model.get_submodule(pname.rpartition(".")[0])).__name__ in shifted_norms
         # FP32 keeps the stored value exactly after - 1 (these modules compute with ``weight.float()``).
         t = _find_adapter_tensor(pname, target_dev, meta_shape=tuple(int(x) for x in meta_p.shape),
-                                 as_dtype=torch.float32 if shifted else dtype)
+                                 as_dtype=torch.float32 if shifted else _dtype_for(meta_p))
         if t is None:
             continue
         if tuple(t.shape) != tuple(meta_p.shape):
@@ -1342,7 +1365,8 @@ def _materialize_utq_adapter_into_skeleton(
             if is_cpu_offload
             else _resolve_device_for_key(bname, device_map=device_map, default_device=default_device)
         )
-        t = _find_adapter_tensor(bname, target_dev, meta_shape=tuple(int(x) for x in meta_b.shape))
+        t = _find_adapter_tensor(bname, target_dev, meta_shape=tuple(int(x) for x in meta_b.shape),
+                                 as_dtype=_dtype_for(meta_b))
         if t is None:
             continue
         if tuple(t.shape) != tuple(meta_b.shape):

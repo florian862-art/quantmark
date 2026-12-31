@@ -5331,7 +5331,7 @@ ac('trackPageview');
       transition: background 0.12s, color 0.12s;
     }
     .pareto-zoom-reset:hover, .pareto-zoom-reset:focus-visible { background: var(--amber); color: var(--ink); outline: none; }
-    .pareto-zoom-reset[hidden] { display: none; }
+    .pareto-zoom-reset[hidden], .pareto-zoom-dock[hidden] { display: none; }
     #pareto-svg.is-zoomed { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
     #pareto-svg.is-panning { cursor: grabbing; touch-action: none; user-select: none; -webkit-user-select: none; }
     .pareto-legend { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
@@ -6506,6 +6506,7 @@ __PRIVATE_BANNER__
             <div class="seg-group" role="group" aria-label="Y axis metric">
               <button class="seg-btn active" type="button" data-ymetric="fidelity" aria-pressed="true" data-tip="fidelity">Fidelity %</button>
               <button class="seg-btn" type="button" data-ymetric="kl" aria-pressed="false" data-tip="macro_kl">Macro KL</button>
+              <button class="seg-btn" type="button" data-ymetric="log_kl" aria-pressed="false" data-tip="macro_kl">Log KL</button>
             </div>
           </div>
         </div>
@@ -7843,7 +7844,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const u0 = Math.max(0, Math.min(1 - newSpan, uCur - cfx * newSpan));
       const u1 = u0 + newSpan;
       let v0, v1;
-      if (paretoGeom.yMetric === "kl") {
+      if (paretoGeom.yMetric !== "fidelity") {
         const vCur = cur.v0 + cfy * oldSpan;
         v0 = Math.max(0, Math.min(1 - newSpan, vCur - cfy * newSpan));
         v1 = v0 + newSpan;
@@ -10429,6 +10430,9 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
       const isBpwAxis = state.xMetric === "bpw" || state.xMetric === "total_bpw";
+      const isKlAxis = state.yMetric !== "fidelity";
+      const isLogKl = state.yMetric === "log_kl";
+      const axisY = y => isLogKl ? (y > 0 ? Math.log10(y) : null) : y;
       const xOf = a => {
         if (state.xMetric === "bpw") return gpuBpwVal(a);
         if (state.xMetric === "total_bpw") return totalBpwVal(a);
@@ -10438,12 +10442,12 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         if (!s) return null;
         if (state.qualityMode === "nkl") {
           if (!isNum(s.nkl)) return null;
-          return state.yMetric === "kl" ? Number(s.nkl) * 100.0 : 100.0 * Math.exp(-Number(s.nkl));
+          return isKlAxis ? Number(s.nkl) * 100.0 : 100.0 * Math.exp(-Number(s.nkl));
         }
         if (state.qualityMode === "excl_rm") {
-          return state.yMetric === "kl" ? exclRmKl(s) : exclRmFid(s);
+          return isKlAxis ? exclRmKl(s) : exclRmFid(s);
         }
-        return state.yMetric === "kl" ? (isNum(s.macro_all_kl) ? Number(s.macro_all_kl) : null) : (isNum(s.fidelity_pct) ? Number(s.fidelity_pct) : null);
+        return isKlAxis ? (isNum(s.macro_all_kl) ? Number(s.macro_all_kl) : null) : (isNum(s.fidelity_pct) ? Number(s.fidelity_pct) : null);
       };
       const plottable = filteredArms().filter(a => {
         const s = primarySlice(a);
@@ -10482,7 +10486,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       }
 
       const fs = narrow ? 11 : 12;
-      const padL = narrow ? 58 : 72, padR = narrow ? 12 : 28, padT = 28, padB = narrow ? 44 : 48;
+      const padL = narrow ? (isLogKl ? 108 : 58) : (isLogKl ? 116 : 72);
+      const padR = narrow ? 12 : 28, padT = 28, padB = narrow ? 44 : 48;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       if (dock) {
         dock.hidden = false;
@@ -10496,6 +10501,15 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const qVal = Number(qualityKlVal(s));
         return { arm: a, x, y, qVal, kl: Number(s.macro_all_kl), fid: Number(s.fidelity_pct) };
       });
+      const axisPts = pts.filter(p => Number.isFinite(axisY(p.y)));
+      if (!axisPts.length) {
+        paretoGeom = null;
+        if (dock) dock.hidden = true;
+        svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#A39A8C" font-size="13">No positive KL values for the logarithmic scale.</text>`;
+        leg.innerHTML = "";
+        syncParetoZoomUi();
+        return;
+      }
 
       const curMeta = hwOn ? null : currentModelMeta();
       const offRefs = (curMeta && curMeta.official_refs) || {};
@@ -10520,7 +10534,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         : null;
 
       let baseMinX = Math.min(...pts.map(p => p.x)), baseMaxX = Math.max(...pts.map(p => p.x));
-      let baseMinY = Math.min(...pts.map(p => p.y)), baseMaxY = Math.max(...pts.map(p => p.y));
+      let baseMinY = Math.min(...axisPts.map(p => axisY(p.y))), baseMaxY = Math.max(...axisPts.map(p => axisY(p.y)));
       if (Math.abs(baseMaxX - baseMinX) < 1e-6) { baseMinX -= 1; baseMaxX += 1; }
       if (Math.abs(baseMaxY - baseMinY) < 1e-6) { baseMinY -= 0.5; baseMaxY += 0.5; }
       const dx = (baseMaxX - baseMinX) * 0.08, dy = (baseMaxY - baseMinY) * 0.12;
@@ -10535,9 +10549,14 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const spanX = Math.max(1, vertRefX - baseMinX);
         baseMaxX = vertRefX + spanX * 0.04;
       }
-      if (state.yMetric === "kl") {
-        baseMinY = 0.0;
-        baseMaxY = baseMaxY + dy;
+      if (isKlAxis) {
+        if (isLogKl) {
+          baseMinY -= dy;
+          baseMaxY += dy;
+        } else {
+          baseMinY = 0.0;
+          baseMaxY = baseMaxY + dy;
+        }
       } else {
         baseMinY = Math.max(0, baseMinY - dy);
         baseMaxY = 100.0;
@@ -10553,29 +10572,46 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       svg.dataset.zoom = paretoZoomFactor().toFixed(2);
       svg.dataset.xmin = minX.toFixed(4);
       svg.dataset.xmax = maxX.toFixed(4);
-      svg.dataset.ymin = minY.toFixed(4);
-      svg.dataset.ymax = maxY.toFixed(4);
+      svg.dataset.yScale = isLogKl ? "log" : "linear";
+      svg.dataset.ymin = isLogKl ? Math.pow(10, minY).toExponential(4) : minY.toFixed(4);
+      svg.dataset.ymax = isLogKl ? Math.pow(10, maxY).toExponential(4) : maxY.toFixed(4);
 
       const sx = x => padL + ((x - minX) / (maxX - minX)) * plotW;
-      const sy = y => state.yMetric === "kl"
-        ? padT + ((y - minY) / (maxY - minY)) * plotH
-        : padT + plotH - ((y - minY) / (maxY - minY)) * plotH;
+      const sy = y => {
+        const value = axisY(y);
+        if (!Number.isFinite(value)) return NaN;
+        return isKlAxis
+          ? padT + ((value - minY) / (maxY - minY)) * plotH
+          : padT + plotH - ((value - minY) / (maxY - minY)) * plotH;
+      };
 
       let grid = "";
       const nY = 4, nX = narrow ? 3 : 4;
       const stepY = (maxY - minY) / nY;
       const stepX = (maxX - minX) / nX;
-      const yIsPct = state.yMetric !== "kl" || state.qualityMode === "nkl";
-      const yDec = state.yMetric === "kl"
+      const yIsPct = !isKlAxis || state.qualityMode === "nkl";
+      const logTickDigits = isLogKl
+        ? Math.max(2, Math.min(10, Math.ceil(-Math.log10(Math.pow(10, stepY) - 1)) + 1))
+        : 0;
+      const yDec = isKlAxis
         ? (state.qualityMode === "nkl" ? (stepY < 0.25 ? 2 : 1) : (stepY < 0.002 ? 4 : 3))
         : (stepY < 0.25 ? 2 : 1);
       const xDec = !isBpwAxis ? (stepX < 0.25 ? 2 : (stepX < 2.0 ? 1 : 0)) : (stepX < 0.05 ? 3 : 2);
       for (let i = 0; i <= nY; i++) {
         const t = i / nY;
         const gy = padT + t * plotH;
-        const yv = state.yMetric === "kl" ? (minY + t * (maxY - minY)) : (maxY - t * (maxY - minY));
+        const yv = isKlAxis ? (minY + t * (maxY - minY)) : (maxY - t * (maxY - minY));
+        const tickValue = isLogKl ? Math.pow(10, yv) : yv;
+        const tickLabel = isLogKl
+          ? (() => {
+              const precise = Number(tickValue.toPrecision(logTickDigits));
+              const decimal = precise.toString();
+              const scientific = precise.toExponential();
+              return scientific.length < decimal.length ? scientific : decimal;
+            })()
+          : tickValue.toFixed(yDec);
         grid += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="rgba(242,237,228,0.10)" stroke-dasharray="3,3"/>`;
-        grid += `<text x="${padL - 8}" y="${(gy + 4).toFixed(1)}" text-anchor="end" fill="#A39A8C" font-size="${fs}" font-family="var(--font-mono)">${yIsPct ? yv.toFixed(yDec) + "%" : yv.toFixed(yDec)}</text>`;
+        grid += `<text x="${padL - 8}" y="${(gy + 4).toFixed(1)}" text-anchor="end" fill="#A39A8C" font-size="${fs}" font-family="var(--font-mono)">${yIsPct ? tickLabel + "%" : tickLabel}</text>`;
       }
       for (let i = 0; i <= nX; i++) {
         const t = i / nX;
@@ -10600,7 +10636,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       // Exact-only combined pool (Verified + unverified Community exact 10-domain full-vocab runs; never approximate top-K lower bounds or partial slices)
       const exactAllPts = pts.filter(p => isExactFull10(p.arm));
       const pinSet = new Set(modelPinnedSlugs());
-      const pinnedRaw = pts.filter(p => pinSet.has(p.arm.slug)).sort((a, b) => a.x - b.x || a.kl - b.kl);
+      const pinnedRaw = axisPts.filter(p => pinSet.has(p.arm.slug)).sort((a, b) => a.x - b.x || a.kl - b.kl);
       const hasPins = pinnedRaw.length > 0;
       let hull = [];
       let hullPath = "";
@@ -10617,10 +10653,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         const verifiedFamSlugs = new Map();
         for (const [fk, fpts] of byFam.entries()) {
           const fh = extractParetoHullJs(fpts);
+          const drawFh = fh.filter(p => Number.isFinite(axisY(p.y)));
           hull.push(...fh);
           verifiedFamSlugs.set(fk, fh.map(p => p.arm.slug).join(","));
-          if (fh.length > 1) {
-            famPaths.push(`<polyline class="p-verified-frontier-line" data-verified-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(fh.map(p => p.arm.slug).join(","))}" fill="none" stroke="${modelColor(fk)}" stroke-width="2.0" stroke-opacity="${hasPins ? "0.28" : "0.70"}" pointer-events="none" points="${fh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
+          if (drawFh.length > 1) {
+            famPaths.push(`<polyline class="p-verified-frontier-line" data-verified-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(fh.map(p => p.arm.slug).join(","))}" fill="none" stroke="${modelColor(fk)}" stroke-width="2.0" stroke-opacity="${hasPins ? "0.28" : "0.70"}" pointer-events="none" points="${drawFh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
           }
         }
         hullPath = famPaths.join("");
@@ -10635,24 +10672,27 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           for (const [fk, fpts] of byFamAll.entries()) {
             if (!fpts.some(p => isCommExact(p.arm))) continue;
             const fh = extractParetoHullJs(fpts);
-            if (fh.length <= 1) continue;
+            const drawFh = fh.filter(p => Number.isFinite(axisY(p.y)));
+            if (drawFh.length <= 1) continue;
             const commSlugsStr = fh.map(p => p.arm.slug).join(",");
             if (commSlugsStr === (verifiedFamSlugs.get(fk) || "")) continue;
             commHull.push(...fh);
-            commPaths.push(`<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(commSlugsStr)}" fill="none" stroke="#F5C451" stroke-width="2.2" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.42" : "0.90"}" pointer-events="none" points="${fh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
+            commPaths.push(`<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-family="${esc(fk)}" data-frontier-slugs="${esc(commSlugsStr)}" fill="none" stroke="#F5C451" stroke-width="2.2" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.42" : "0.90"}" pointer-events="none" points="${drawFh.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`);
           }
           commHullPath = commPaths.join("");
         }
       } else {
         hull = extractParetoHullJs(primPts.map(p => ({ ...p, q: p.qVal })));
-        hullPath = hull.length > 1
-          ? `<polyline class="p-verified-frontier-line" data-verified-frontier="1" data-frontier-slugs="${esc(hull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#FF6B1A" stroke-width="2.2" stroke-opacity="${hasPins ? "0.35" : "0.78"}" pointer-events="none" points="${hull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`
+        const drawHull = hull.filter(p => Number.isFinite(axisY(p.y)));
+        hullPath = drawHull.length > 1
+          ? `<polyline class="p-verified-frontier-line" data-verified-frontier="1" data-frontier-slugs="${esc(hull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#FF6B1A" stroke-width="2.2" stroke-opacity="${hasPins ? "0.35" : "0.78"}" pointer-events="none" points="${drawHull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`
           : "";
         if (state.commFrontier && nCommExact > 0) {
           const ch = extractParetoHullJs(exactAllPts.map(p => ({ ...p, q: p.qVal })));
-          if (ch.length > 1) {
+          const drawCommHull = ch.filter(p => Number.isFinite(axisY(p.y)));
+          if (drawCommHull.length > 1) {
             commHull = ch;
-            commHullPath = `<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-frontier-slugs="${esc(commHull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#F5C451" stroke-width="2.4" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.45" : "0.92"}" pointer-events="none" points="${commHull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`;
+            commHullPath = `<polyline class="p-comm-frontier-line" data-comm-frontier="1" data-frontier-slugs="${esc(commHull.map(p => p.arm.slug).join(","))}" fill="none" stroke="#F5C451" stroke-width="2.4" stroke-dasharray="7,4" stroke-opacity="${hasPins ? "0.45" : "0.92"}" pointer-events="none" points="${drawCommHull.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ")}"/>`;
           }
         }
       }
@@ -10663,7 +10703,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
         : "";
 
       // Exact data coordinates for every dot (never displace/jitter dots off their true x/y values)
-      const mappedPts = pts.map((p, idx) => {
+      const mappedPts = axisPts.map((p, idx) => {
         const tx = sx(p.x), ty = sy(p.y);
         const isFrontier = hullSet.has(p.arm.slug);
         const isCommFrontier = state.commFrontier && commHullSet.has(p.arm.slug) && !isFrontier;
@@ -10713,11 +10753,11 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       // Official base weights reference lines (top horizontal BF16/Native teacher line + optional vertical Official FP8/Native line)
       let refLinesSvg = "";
       let refEdgeSvg = "";
-      const refTopVal = state.yMetric === "kl" ? 0.0 : 100.0;
-      const refTopY = sy(refTopVal);
+      const refTopVal = isKlAxis ? 0.0 : 100.0;
+      const refTopY = isLogKl ? NaN : sy(refTopVal);
       const topRefLabel = narrow
-        ? `${topRef.label} (${state.yMetric === "kl" ? "KL=0" : "100%"})`
-        : `${topRef.label} (${state.yMetric === "kl" ? "KL = 0 teacher" : "100% teacher"})`;
+        ? `${topRef.label} (${isKlAxis ? "KL=0" : "100%"})`
+        : `${topRef.label} (${isKlAxis ? "KL = 0 teacher" : "100% teacher"})`;
       if (refTopY >= padT - 1 && refTopY <= H - padB + 1) {
         const ly = Math.max(padT + 1, Math.min(H - padB - 1, refTopY));
         const topLblX = W - padR - 6;
@@ -10874,7 +10914,8 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       const placedBySlug = new Map(placedPts.map(p => [p.arm.slug, p]));
       const pinnedLineCoords = pinnedRaw.map(p => {
         const pl = placedBySlug.get(p.arm.slug);
-        return pl ? `${pl.px.toFixed(1)},${pl.py.toFixed(1)}` : `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`;
+        if (pl) return `${pl.px.toFixed(1)},${pl.py.toFixed(1)}`;
+        return `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`;
       });
       const pinnedPath = pinnedRaw.length > 1
         ? `<polyline class="p-pin-line" fill="none" stroke="#FFC24A" stroke-width="2.4" stroke-dasharray="6,4" stroke-opacity="0.95" pointer-events="none" points="${pinnedLineCoords.join(" ")}"/>`
@@ -10906,10 +10947,10 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
             ? "Total BPW (incl. host table), lower is smaller"
             : "GPU BPW (excl. host table), lower is smaller"));
       const yLbl = state.qualityMode === "nkl"
-        ? (state.yMetric === "kl" ? "NKL % (KL / teacher entropy, lower is better)" : "Entropy-Norm. Fidelity % (higher is better)")
+        ? (isLogKl ? "Log NKL % (KL / teacher entropy, lower is better)" : (isKlAxis ? "NKL % (KL / teacher entropy, lower is better)" : "Entropy-Norm. Fidelity % (higher is better)"))
         : (state.qualityMode === "excl_rm"
-          ? (state.yMetric === "kl" ? "Macro KL excl. RealMark (9d, lower is better)" : "Fidelity % excl. RealMark (9d, higher is better)")
-          : (state.yMetric === "kl" ? "Macro KL (lower is better)" : "Fidelity % (higher is better)"));
+          ? (isLogKl ? "Log Macro KL excl. RealMark (9d, lower is better)" : (isKlAxis ? "Macro KL excl. RealMark (9d, lower is better)" : "Fidelity % excl. RealMark (9d, higher is better)"))
+          : (isLogKl ? "Log Macro KL (lower is better)" : (isKlAxis ? "Macro KL (lower is better)" : "Fidelity % (higher is better)")));
       // Matched Hardware-Capacity Shading Bands:
       // Exact same tier colors & 128K-context max-weight cutoffs as the grouped lists below.
       let hwBandsSvg = "";
@@ -10993,7 +11034,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
       });
 
       const hwFamsPlotted = hwOn ? Array.from(new Set(rows.map(a => a.family_key))) : [];
-      const topLeg = `<span class="leg-item"><span class="leg-ref-top"></span>${esc(topRef.label)} (${state.yMetric === "kl" ? "KL=0" : "100%"})</span>`;
+      const topLeg = isLogKl ? "" : `<span class="leg-item"><span class="leg-ref-top"></span>${esc(topRef.label)} (${isKlAxis ? "KL=0" : "100%"})</span>`;
       const commMatchesVerified = !hwOn && commHull.length > 0 && !commHull.some(p => !hullSet.has(p.arm.slug));
       const commFrontierLeg = (state.commFrontier && commHullPath)
         ? `<span class="leg-item" data-tip="comm_frontier" data-leg-comm-frontier="1" tabindex="0"><span class="leg-comm-line"></span>Verified + Community exact frontier${commMatchesVerified ? " (matches Verified)" : ""}</span>`
@@ -11104,7 +11145,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
             const z0 = paretoZoom ? { ...paretoZoom } : { u0: 0, u1: 1, v0: 0, v1: 1 };
             const oldSpan = z0.u1 - z0.u0;
             const uAnchor = z0.u0 + mid.fx * oldSpan;
-            const vAnchor = paretoGeom.yMetric === "kl" ? (z0.v0 + mid.fy * oldSpan) : (z0.v1 - mid.fy * oldSpan);
+            const vAnchor = paretoGeom.yMetric !== "fidelity" ? (z0.v0 + mid.fy * oldSpan) : (z0.v1 - mid.fy * oldSpan);
             pinchState = { dist0, oldSpan, uAnchor, vAnchor };
             paretoDidDrag = true;
           }
@@ -11124,7 +11165,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           const mid = clientToPlotFrac((t0.clientX + t1.clientX) / 2, (t0.clientY + t1.clientY) / 2);
           const u0 = Math.max(0, Math.min(1 - newSpan, pinchState.uAnchor - mid.fx * newSpan));
           let v0, v1;
-          if (paretoGeom.yMetric === "kl") {
+          if (paretoGeom.yMetric !== "fidelity") {
             v0 = Math.max(0, Math.min(1 - newSpan, pinchState.vAnchor - mid.fy * newSpan));
             v1 = v0 + newSpan;
           } else {
@@ -11165,7 +11206,7 @@ quantmark validate --check-hf submissions/qwen4/unsloth/ud-q4-k-xl.json</div>
           const dSvgY = (dy / rect.height) * paretoGeom.H;
           const span = dragState.z0.u1 - dragState.z0.u0;
           const du = -(dSvgX / paretoGeom.plotW) * span;
-          const dv = (paretoGeom.yMetric === "kl" ? -1 : 1) * (dSvgY / paretoGeom.plotH) * span;
+          const dv = (paretoGeom.yMetric !== "fidelity" ? -1 : 1) * (dSvgY / paretoGeom.plotH) * span;
           const u0 = Math.max(0, Math.min(1 - span, dragState.z0.u0 + du));
           const v0 = Math.max(0, Math.min(1 - span, dragState.z0.v0 + dv));
           paretoZoom = { u0, u1: u0 + span, v0, v1: v0 + span };

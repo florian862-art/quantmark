@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import secrets
 import sys
 from collections import Counter
@@ -612,6 +613,27 @@ def _attach_orphan_tool_responses_for_template(
     return out
 
 
+_RESERVED_TEMPLATE_KWARGS: frozenset[str] = frozenset(
+    {
+        "tokenize",
+        "add_generation_prompt",
+        "return_dict",
+        "tools",
+        "conversation",
+        "chat_template",
+        "continue_final_message",
+        "return_tensors",
+        "truncation",
+        "max_length",
+        "padding",
+        "return_assistant_tokens_mask",
+        "tokenizer_kwargs",
+        "documents",
+    }
+)
+_THINK_BLOCK_RE = re.compile(r"<think>(.*?)(?:</think>|$)", re.DOTALL)
+
+
 def _apply_chat(
     tok: Any,
     messages: list[dict[str, Any]],
@@ -625,8 +647,10 @@ def _apply_chat(
     norm_msgs = _normalize_messages_for_hf_template(messages)
     norm_msgs = _attach_orphan_tool_responses_for_template(norm_msgs, getattr(tok, "chat_template", None))
     # Some templates ignore or choke on `tools=None` or custom `reasoning_content` keys; try native first.
-    kw: dict[str, Any] = {"tokenize": True, "add_generation_prompt": add_gen, "return_dict": False}
-    kw.update(template_kwargs or {})
+    kw: dict[str, Any] = {}
+    if template_kwargs:
+        kw.update({k: v for k, v in template_kwargs.items() if k not in _RESERVED_TEMPLATE_KWARGS})
+    kw.update({"tokenize": True, "add_generation_prompt": add_gen, "return_dict": False})
     if tools:
         kw["tools"] = tools
     try:
@@ -648,8 +672,9 @@ def _apply_chat(
             if role not in ("system", "user", "assistant"):
                 role = "user"
             content = str(m.get("content") or "")
-            if m.get("reasoning_content"):
-                content = f"<think>\n{m['reasoning_content']}\n</think>\n{content}"
+            reasoning_txt = m.get("reasoning_content") or m.get("reasoning")
+            if reasoning_txt:
+                content = f"<think>\n{reasoning_txt}\n</think>\n{content}"
             if m.get("tool_calls"):
                 compact_tcs = [
                     {
@@ -679,6 +704,18 @@ def _apply_chat(
         return [int(x) for x in ids]
 
 
+def _has_assistant_reasoning(msg: dict[str, Any]) -> bool:
+    """Return True iff an assistant turn contains non-empty reasoning."""
+    if str(msg.get("reasoning_content") or "").strip():
+        return True
+    if str(msg.get("reasoning") or "").strip():
+        return True
+    content = str(msg.get("content") or "")
+    if "<think>" in content:
+        return any(m.group(1).strip() for m in _THINK_BLOCK_RE.finditer(content))
+    return False
+
+
 def _chat_template_kwargs(
     messages: list[dict[str, Any]],
     no_reasoning_template_kwargs: dict[str, Any] | None,
@@ -692,9 +729,8 @@ def _chat_template_kwargs(
     if not no_reasoning_template_kwargs:
         return None
     for m in messages:
-        if isinstance(m, dict) and m.get("role") == "assistant":
-            if str(m.get("reasoning_content") or "").strip() or "<think>" in str(m.get("content") or ""):
-                return None
+        if isinstance(m, dict) and m.get("role") == "assistant" and _has_assistant_reasoning(m):
+            return None
     return dict(no_reasoning_template_kwargs)
 
 
@@ -703,9 +739,10 @@ def parse_template_kwargs(raw: str | None) -> dict[str, Any] | None:
     if raw is None:
         return None
     val = json.loads(raw)
-    reserved = {"tokenize", "add_generation_prompt", "return_dict", "tools", "conversation", "chat_template"}
-    if not isinstance(val, dict) or not val or reserved & set(val):
-        raise ValueError(f"Expected a non-empty JSON object without {sorted(reserved)}, got {raw!r}")
+    if not isinstance(val, dict) or not val or _RESERVED_TEMPLATE_KWARGS & set(val):
+        raise ValueError(
+            f"Expected a non-empty JSON object without {sorted(_RESERVED_TEMPLATE_KWARGS)}, got {raw!r}"
+        )
     return val
 
 
@@ -757,10 +794,10 @@ def _render_chat_detailed(
     no_reasoning_template_kwargs: dict[str, Any] | None = None,
 ) -> tuple[list[int], list[bool], list[bool], bool] | None:
     """Internal chat renderer returning `(token_ids, token_is_assistant, token_is_fork, dropped_any_turns)`."""
-    tpl_kw = _chat_template_kwargs(messages, no_reasoning_template_kwargs)
     orig_asst_count = sum(1 for m in messages if m.get("role") == "assistant")
     chosen_msgs = list(messages)
     full_ids: list[int] | None = None
+    tpl_kw: dict[str, Any] | None = None
     while len(chosen_msgs) >= 2:
         while chosen_msgs and chosen_msgs[-1].get("role") != "assistant":
             chosen_msgs.pop()
@@ -770,11 +807,13 @@ def _render_chat_detailed(
                     f"BF16 continuation record {record_id or '<unknown>'} has no renderable final assistant turn"
                 )
             return None
+        cand_tpl_kw = _chat_template_kwargs(chosen_msgs, no_reasoning_template_kwargs)
         ids = _apply_chat(
-            tok, chosen_msgs, tools, add_gen=False, fallback_counter=fallback_counter, template_kwargs=tpl_kw
+            tok, chosen_msgs, tools, add_gen=False, fallback_counter=fallback_counter, template_kwargs=cand_tpl_kw
         )
         if len(ids) <= max_seq:
             full_ids = ids
+            tpl_kw = cand_tpl_kw
             break
         if require_final_assistant_turn:
             raise ValueError(

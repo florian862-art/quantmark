@@ -58,6 +58,7 @@ DEFAULT_FAMILY_PACKED_MAP: dict[str, str] = {
     "mistral5-nano": "mistral-5-nano-95b",
     "mistral5-flash": "mistral-5-nano-95b",
     "muse-glimmer-30b": "muse-glimmer-1.5-30b",
+    "hy41f": "hy4.1-flash",
 }
 
 
@@ -97,6 +98,8 @@ def _infer_family_from_arm(arm_dir: Path, summary: dict[str, Any], run_meta: dic
         return "qwen4"
     if "ds41" in blob or "deepseek" in blob:
         return "ds41"
+    if "hy4.1-flash" in blob or "hy41-flash" in blob or "hy41f" in blob or "hy4_1_flash" in blob or "hy4.1_flash" in blob:
+        return "hy41f"
     if "glm-5.4" in blob or "glm5.4" in blob or "glm54" in blob or "glm_5.4" in blob:
         return "glm54"
     if "glm-5.3" in blob or "glm53" in blob:

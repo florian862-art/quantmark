@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import secrets
 import sys
 from collections import Counter
@@ -612,6 +613,27 @@ def _attach_orphan_tool_responses_for_template(
     return out
 
 
+_RESERVED_TEMPLATE_KWARGS: frozenset[str] = frozenset(
+    {
+        "tokenize",
+        "add_generation_prompt",
+        "return_dict",
+        "tools",
+        "conversation",
+        "chat_template",
+        "continue_final_message",
+        "return_tensors",
+        "truncation",
+        "max_length",
+        "padding",
+        "return_assistant_tokens_mask",
+        "tokenizer_kwargs",
+        "documents",
+    }
+)
+_THINK_BLOCK_RE = re.compile(r"<think>(.*?)(?:</think>|$)", re.DOTALL)
+
+
 def _apply_chat(
     tok: Any,
     messages: list[dict[str, Any]],
@@ -619,12 +641,16 @@ def _apply_chat(
     add_gen: bool,
     *,
     fallback_counter: list[int] | None = None,
+    template_kwargs: dict[str, Any] | None = None,
 ) -> list[int]:
     """Render chat messages safely across Qwen/DeepSeek/GLM/Llama/Gemma HF chat templates."""
     norm_msgs = _normalize_messages_for_hf_template(messages)
     norm_msgs = _attach_orphan_tool_responses_for_template(norm_msgs, getattr(tok, "chat_template", None))
     # Some templates ignore or choke on `tools=None` or custom `reasoning_content` keys; try native first.
-    kw: dict[str, Any] = {"tokenize": True, "add_generation_prompt": add_gen, "return_dict": False}
+    kw: dict[str, Any] = {}
+    if template_kwargs:
+        kw.update({k: v for k, v in template_kwargs.items() if k not in _RESERVED_TEMPLATE_KWARGS})
+    kw.update({"tokenize": True, "add_generation_prompt": add_gen, "return_dict": False})
     if tools:
         kw["tools"] = tools
     try:
@@ -646,8 +672,9 @@ def _apply_chat(
             if role not in ("system", "user", "assistant"):
                 role = "user"
             content = str(m.get("content") or "")
-            if m.get("reasoning_content"):
-                content = f"<think>\n{m['reasoning_content']}\n</think>\n{content}"
+            reasoning_txt = m.get("reasoning_content") or m.get("reasoning")
+            if reasoning_txt:
+                content = f"<think>\n{reasoning_txt}\n</think>\n{content}"
             if m.get("tool_calls"):
                 compact_tcs = [
                     {
@@ -667,12 +694,56 @@ def _apply_chat(
                 clean_msgs[-1]["content"] += "\n\n" + content
             else:
                 clean_msgs.append({"role": role, "content": content})
-        ids = tok.apply_chat_template(clean_msgs, tokenize=True, add_generation_prompt=add_gen, return_dict=False)
+        ids = tok.apply_chat_template(
+            clean_msgs, **{k: v for k, v in kw.items() if k != "tools"}
+        )
         if isinstance(ids, dict) and "input_ids" in ids:
             ids = ids["input_ids"]
         elif hasattr(ids, "input_ids"):
             ids = ids.input_ids
         return [int(x) for x in ids]
+
+
+def _has_assistant_reasoning(msg: dict[str, Any]) -> bool:
+    """Return True iff an assistant turn contains non-empty reasoning."""
+    if str(msg.get("reasoning_content") or "").strip():
+        return True
+    if str(msg.get("reasoning") or "").strip():
+        return True
+    content = str(msg.get("content") or "")
+    if "<think>" in content:
+        return any(m.group(1).strip() for m in _THINK_BLOCK_RE.finditer(content))
+    return False
+
+
+def _chat_template_kwargs(
+    messages: list[dict[str, Any]],
+    no_reasoning_template_kwargs: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return the extra chat-template arguments for a conversation in which no assistant turn has reasoning.
+
+    Some templates announce a reasoning level in the prompt and default to a high one. Without reasoning in
+    the record, the answer then follows an empty reasoning block that contradicts the prompt. The choice is
+    made once per conversation, so that every rendered prefix of it uses the same arguments.
+    """
+    if not no_reasoning_template_kwargs:
+        return None
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") == "assistant" and _has_assistant_reasoning(m):
+            return None
+    return dict(no_reasoning_template_kwargs)
+
+
+def parse_template_kwargs(raw: str | None) -> dict[str, Any] | None:
+    """Parse the JSON object given to `--no-reasoning-template-kwargs`."""
+    if raw is None:
+        return None
+    val = json.loads(raw)
+    if not isinstance(val, dict) or not val or _RESERVED_TEMPLATE_KWARGS & set(val):
+        raise ValueError(
+            f"Expected a non-empty JSON object without {sorted(_RESERVED_TEMPLATE_KWARGS)}, got {raw!r}"
+        )
+    return val
 
 
 def _common_prefix_len(a: list[int], b: list[int]) -> int:
@@ -720,11 +791,13 @@ def _render_chat_detailed(
     allow_turn_drop: bool = True,
     record_id: str | None = None,
     fallback_counter: list[int] | None = None,
+    no_reasoning_template_kwargs: dict[str, Any] | None = None,
 ) -> tuple[list[int], list[bool], list[bool], bool] | None:
     """Internal chat renderer returning `(token_ids, token_is_assistant, token_is_fork, dropped_any_turns)`."""
     orig_asst_count = sum(1 for m in messages if m.get("role") == "assistant")
     chosen_msgs = list(messages)
     full_ids: list[int] | None = None
+    tpl_kw: dict[str, Any] | None = None
     while len(chosen_msgs) >= 2:
         while chosen_msgs and chosen_msgs[-1].get("role") != "assistant":
             chosen_msgs.pop()
@@ -734,9 +807,13 @@ def _render_chat_detailed(
                     f"BF16 continuation record {record_id or '<unknown>'} has no renderable final assistant turn"
                 )
             return None
-        ids = _apply_chat(tok, chosen_msgs, tools, add_gen=False, fallback_counter=fallback_counter)
+        cand_tpl_kw = _chat_template_kwargs(chosen_msgs, no_reasoning_template_kwargs)
+        ids = _apply_chat(
+            tok, chosen_msgs, tools, add_gen=False, fallback_counter=fallback_counter, template_kwargs=cand_tpl_kw
+        )
         if len(ids) <= max_seq:
             full_ids = ids
+            tpl_kw = cand_tpl_kw
             break
         if require_final_assistant_turn:
             raise ValueError(
@@ -767,8 +844,12 @@ def _render_chat_detailed(
     for idx, m in enumerate(chosen_msgs):
         if m.get("role") != "assistant":
             continue
-        pref_before = _apply_chat(tok, chosen_msgs[:idx], tools, add_gen=True, fallback_counter=fallback_counter)
-        pref_after = _apply_chat(tok, chosen_msgs[: idx + 1], tools, add_gen=False, fallback_counter=fallback_counter)
+        pref_before = _apply_chat(
+            tok, chosen_msgs[:idx], tools, add_gen=True, fallback_counter=fallback_counter, template_kwargs=tpl_kw
+        )
+        pref_after = _apply_chat(
+            tok, chosen_msgs[: idx + 1], tools, add_gen=False, fallback_counter=fallback_counter, template_kwargs=tpl_kw
+        )
         start, end = _assistant_span(full_ids, pref_before, pref_after, tok, m)
         # Post-stop fix: truncate immediately after the assistant turn's stop/EOS token so
         # trailing template whitespace (e.g. `\n` after `<|im_end|>`) is NEVER scored!
@@ -811,6 +892,7 @@ def render_chat_with_assistant_mask(
     *,
     require_final_assistant_turn: bool = False,
     record_id: str | None = None,
+    no_reasoning_template_kwargs: dict[str, Any] | None = None,
 ) -> tuple[list[int], list[bool]] | None:
     """Render a chat record without cutting mid-turn, returning (token_ids, token_is_assistant).
 
@@ -830,6 +912,7 @@ def render_chat_with_assistant_mask(
         require_final_assistant_turn=require_final_assistant_turn,
         allow_turn_drop=not require_final_assistant_turn,
         record_id=record_id,
+        no_reasoning_template_kwargs=no_reasoning_template_kwargs,
     )
     if res is None:
         return None
@@ -880,6 +963,7 @@ def pack_standard_slice(
     rows_per_domain_tier: int,
     *,
     pack_mode: str = "single_doc",
+    no_reasoning_template_kwargs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Pack standard records into single-domain, single-tier rows of length `seq_len` with exact masks.
 
@@ -934,6 +1018,7 @@ def pack_standard_slice(
                         allow_turn_drop=False,
                         record_id=r["id"],
                         fallback_counter=fallback_counter,
+                        no_reasoning_template_kwargs=no_reasoning_template_kwargs,
                     )
                     if res is None:
                         skipped_docs += 1
@@ -1138,6 +1223,8 @@ def pack_long_32k_slice(
     records: list[dict[str, Any]],
     tok: Any,
     long_seq: int = 32768,
+    *,
+    no_reasoning_template_kwargs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Pack genuine single-document or multi-turn session >= 32K-token rows (supports both text and chat)."""
     all_ids: list[list[int]] = []
@@ -1168,7 +1255,10 @@ def pack_long_32k_slice(
         if r.get("format") == "chat":
             msgs = r["messages"]
             tools = r.get("tools")
-            full_ids = _apply_chat(tok, msgs, tools, add_gen=False, fallback_counter=fallback_counter)
+            tpl_kw = _chat_template_kwargs(msgs, no_reasoning_template_kwargs)
+            full_ids = _apply_chat(
+                tok, msgs, tools, add_gen=False, fallback_counter=fallback_counter, template_kwargs=tpl_kw
+            )
             raw_lens.append(len(full_ids))
             # Procedural X-Ray records fit strictly <= long_seq (right-padded) so the final answer is never truncated.
             if len(full_ids) < long_seq and not has_probe_spans:
@@ -1190,8 +1280,12 @@ def pack_long_32k_slice(
             for idx, m in enumerate(msgs):
                 if m.get("role") != "assistant":
                     continue
-                pref_before = _apply_chat(tok, msgs[:idx], tools, add_gen=True, fallback_counter=fallback_counter)
-                pref_after = _apply_chat(tok, msgs[: idx + 1], tools, add_gen=False, fallback_counter=fallback_counter)
+                pref_before = _apply_chat(
+                    tok, msgs[:idx], tools, add_gen=True, fallback_counter=fallback_counter, template_kwargs=tpl_kw
+                )
+                pref_after = _apply_chat(
+                    tok, msgs[: idx + 1], tools, add_gen=False, fallback_counter=fallback_counter, template_kwargs=tpl_kw
+                )
                 start, end = _assistant_span(full_ids, pref_before, pref_after, tok, m)
                 if start >= filled:
                     break
@@ -1552,8 +1646,19 @@ def main() -> int:
     ap.add_argument("--fast-rows-per-dom-tier", type=int, default=DEFAULT_FAST_ROWS_PER_DOMAIN_TIER)
     ap.add_argument("--full-ext-rows-per-dom-tier", type=int, default=DEFAULT_FULL_EXT_ROWS_PER_DOMAIN_TIER)
     ap.add_argument("--pack-mode", choices=VALID_PACK_MODES, default="single_doc", help="single_doc (P0-1 isolated, default) or multi_doc")
+    ap.add_argument(
+        "--no-reasoning-template-kwargs",
+        default=None,
+        metavar="JSON",
+        help="Extra chat-template arguments (JSON object) for chats in which no assistant turn has reasoning, "
+             "e.g. '{\"reasoning_effort\": \"no_think\"}' (default: none; recorded in the manifest when set)",
+    )
     ap.add_argument("--trust-remote-code", action="store_true")
     args = ap.parse_args()
+    try:
+        no_reasoning_kw = parse_template_kwargs(args.no_reasoning_template_kwargs)
+    except ValueError as exc:
+        ap.error(f"--no-reasoning-template-kwargs: {exc}")
 
     tiers = ["public", "private_vault"] if args.tier == "all" else [args.tier]
     try:
@@ -1592,12 +1697,16 @@ def main() -> int:
     long_recs = validated_slices["long_32k"]
 
     fast_arrs, fast_stats = pack_standard_slice(
-        fast_recs, tok, int(eos_id), args.seq, args.fast_rows_per_dom_tier, pack_mode=args.pack_mode
+        fast_recs, tok, int(eos_id), args.seq, args.fast_rows_per_dom_tier, pack_mode=args.pack_mode,
+        no_reasoning_template_kwargs=no_reasoning_kw,
     )
     ext_arrs, ext_stats = pack_standard_slice(
-        ext_recs, tok, int(eos_id), args.seq, args.full_ext_rows_per_dom_tier, pack_mode=args.pack_mode
+        ext_recs, tok, int(eos_id), args.seq, args.full_ext_rows_per_dom_tier, pack_mode=args.pack_mode,
+        no_reasoning_template_kwargs=no_reasoning_kw,
     )
-    long_arrs, long_stats = pack_long_32k_slice(long_recs, tok, long_seq=args.long_seq)
+    long_arrs, long_stats = pack_long_32k_slice(
+        long_recs, tok, long_seq=args.long_seq, no_reasoning_template_kwargs=no_reasoning_kw
+    )
 
     # Full standard suite = fast_core concatenated with full_extension (disjoint rows).
     full_std_arrs = {
@@ -1609,7 +1718,8 @@ def main() -> int:
     calib_trap_stats: dict[str, Any] | None = None
     if calib_trap_recs:
         calib_trap_arrs, calib_trap_stats = pack_standard_slice(
-            calib_trap_recs, tok, int(eos_id), args.seq, max(16, len(calib_trap_recs)), pack_mode="single_doc"
+            calib_trap_recs, tok, int(eos_id), args.seq, max(16, len(calib_trap_recs)), pack_mode="single_doc",
+            no_reasoning_template_kwargs=no_reasoning_kw,
         )
 
     # Verify strict token ID bounds across all packed arrays.
@@ -1736,6 +1846,8 @@ def main() -> int:
         "slices": slices_manifest,
         "files": receipts,
     }
+    if no_reasoning_kw:
+        manifest["no_reasoning_template_kwargs"] = no_reasoning_kw
     if (args.corpus / "public" / "manifest.json").exists():
         manifest["generated_cases_by_slice"] = {sl: len(validated_slices[sl]) for sl in SLICES}
     elif len(tiers) == 2:

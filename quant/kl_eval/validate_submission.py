@@ -80,6 +80,7 @@ TEACHERS = {
     "mistral5-flash": ("mistralai/NemoChonk-Flash-422B-A24B-Preview", "5941d164b2d55751022d52304750b9878eafac29", "bf16"),
     "muse-glimmer-30b": ("meta-models/Muse-Glimmer-1.5-30B", "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa", "bf16"),
     "ling-3.3-flash": ("inclusionAI/Ling-3.3-flash", "dc830a57e4d00d675978946b7a48f33115a6af6c", "bf16"),
+    "hy41f": ("tencent/Hy4.1-flash", "0db369642c550cab91645d0c4a6bc1739da2ac0c", "bf16"),
 }
 # Families whose official source checkpoint uses native FP8 or mixed FP8/FP4 or BF16/MXFP4 weights computed in BF16.
 TEACHER_ALLOWED_DTYPES: dict[str, set[str]] = {
@@ -93,6 +94,7 @@ TEACHER_ALLOWED_DTYPES: dict[str, set[str]] = {
 OFFLOADED_FAMILIES: dict[str, tuple[str, float, float]] = {
     "qwen4": ("PLE", 5.0, 42.0),
     "ds41": ("Engram", 40.0, 420.0),
+    "hy41f": ("Engram", 40.0, 130.0),
 }
 # MTP weights in each pinned teacher snapshot, counted from its safetensors headers.
 # ds41 and mistral5-nano pack two FP4 expert weights per byte: both are counted, their
@@ -109,6 +111,7 @@ TEACHER_MTP_PARAMS: dict[str, int] = {
     "mistral5-flash": 11_540_386_560,
     "muse-glimmer-30b": 0,
     "ling-3.3-flash": 0,
+    "hy41f": 852_115_240,
 }
 # pack_corpus: seven public fast rows per domain and fourteen extension rows.
 MIN_ROWS = {"fast_core": 7, "full_standard": 21, "full_release": 21}

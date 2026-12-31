@@ -130,6 +130,11 @@ FAMILY_DISPLAY = {
     "ling33-flash": "Ling-3.3-flash",
     "ling-33-flash": "Ling-3.3-flash",
     "ling33f": "Ling-3.3-flash",
+    "hy41f": "Hy4.1-flash",
+    "hy4.1-flash": "Hy4.1-flash",
+    "hy41-flash": "Hy4.1-flash",
+    "hy4_1_flash": "Hy4.1-flash",
+    "hy4.1_flash": "Hy4.1-flash",
 }
 
 SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -302,6 +307,7 @@ PUBLIC_THIRD_PARTY_FITQ_REPOS: frozenset[str] = frozenset(
         "wrldsuksgo2mars/nemochonk-flash-422b-a24b-preview-fitq2-3.4bpw-no-zeros",
         "wrldsuksgo2mars/ling-3.3-flash-fitq2-2bpw",
         "wrldsuksgo2mars/ling-3.3-flash-fitq2-4bpw",
+        "wrldsuksgo2mars/hy4.1-flash-fitq2-4bpw-cal-v5",
     }
 )
 _HF_OWNER_REPO_RE = re.compile(r"^[a-z0-9_.-]+/[a-z0-9_.-]+$")

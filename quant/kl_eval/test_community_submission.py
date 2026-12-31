@@ -373,6 +373,9 @@ def test_mtp_exclusion_is_limited_by_the_teacher():
     # Mistral-5-Flash BF16+MXFP4 MTP layer (11.54B params = 21.496 GiB in BF16; +1% ceiling = 21.711 GiB).
     assert vs.mtp_excluded_error("mistral5-flash", 8.151) == vs.mtp_excluded_error("mistral5-flash", 21.711) == ""
     assert "exceeds the mistral5-flash limit" in vs.mtp_excluded_error("mistral5-flash", 21.8)
+    # Hy4.1-flash BF16 DFly2.1 MTP layers (852.1M params = 1.587 GiB; +1% ceiling = 1.603 GiB).
+    assert vs.mtp_excluded_error("hy41f", 1.5872) == vs.mtp_excluded_error("hy41f", 1.603) == ""
+    assert "exceeds the hy41f limit" in vs.mtp_excluded_error("hy41f", 1.7)
     # No MTP in the teacher, or no known teacher: no credit.
     for fam in ("gemma4-31b", "ling-3.3-flash", "qwen3.8"):
         assert vs.mtp_excluded_error(fam, 0.0) == vs.mtp_excluded_error(fam, None) == ""

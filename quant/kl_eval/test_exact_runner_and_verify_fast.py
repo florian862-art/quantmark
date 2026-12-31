@@ -564,11 +564,12 @@ def test_verify_fast_api_refuses_retired_packs(tmp_path: Path):
     """The Python API gets a manifest directly, so the check cannot live only in the pack loader."""
     for sha, family in vs.RETIRED_PACK_SHA256.items():
         repo = vs.TEACHERS[family][0]
-        mult, cap = tp.OUTPUT_SCALING[repo]
+        mult, cap = tp.OUTPUT_SCALING.get(repo, (1.0, 0.0))
         rows = [{"row_id": "fast_core:0", "domain": "code", "slice": "fast_core", "scored_tokens": 2}]
         toks, mask = np.zeros((1, 3), dtype=np.int32), np.ones((1, 2), dtype=np.int8)
         hidden, lm = torch.ones((2, 1)), torch.tensor([[10.0], [8.0], [-1.0]])
-        final = cap * torch.tanh(F.linear(hidden, lm) * mult / cap)
+        raw_logits = F.linear(hidden, lm) * mult
+        final = cap * torch.tanh(raw_logits / cap) if cap > 0 else raw_logits
         args = dict(rows=rows, tokens=toks, mask=mask, teacher_hidden=hidden, teacher_lm_head=lm,
                     row_logit_fn=lambda seq, pos: final, verbose=False)
         good = {"teacher_repo": repo, "teacher_revision": "a" * 40, "teacher_dtype": "bf16", "split": "full_standard",

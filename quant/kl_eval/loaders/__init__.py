@@ -46,6 +46,18 @@ from .hf_quant_adapter import (
     dequant_block_fp8,
     dequant_nvfp4,
 )
+from .stq_adapter import (
+    STQAdapter,
+    STQContainerReader,
+    dequant_ggml_rows,
+    dequant_pair1_dense_blob,
+    dequant_pair1_expert_blob,
+    dequant_pair1_inner,
+    dequant_pair1_matrix,
+    dequant_row_fp8_e4m3fn,
+    dequant_row_int8,
+    is_stq_checkpoint,
+)
 
 
 def resolve_adapter(
@@ -78,6 +90,17 @@ def resolve_adapter(
         if is_hf_repo:
             raise ValueError("GGUFAdapter expects local GGUF file(s); inspect remotely via inspect_quant.py first.")
         return GGUFAdapter(
+            source,
+            variant=variant,
+            kv_cache_dtype=kv_cache_dtype,
+            engram_dtype=engram_dtype,
+            visibility=visibility,
+        )
+    if wire == "stq":
+        refuse_tcq_shapes("STQ")
+        if is_hf_repo:
+            raise ValueError("STQAdapter expects local STQ container file(s); download pinned artifact first.")
+        return STQAdapter(
             source,
             variant=variant,
             kv_cache_dtype=kv_cache_dtype,
@@ -137,14 +160,23 @@ __all__ = [
     "MLXAdapter",
     "QuantAdapter",
     "RemoteSafetensorsPool",
+    "STQAdapter",
+    "STQContainerReader",
     "SUPPORTED_PYTHON_GGML_TYPES",
     "UTQAdapter",
     "VALID_EVAL_BACKENDS",
     "build_utq_signed_i8_lut",
     "dequant_awq_int4",
     "dequant_block_fp8",
+    "dequant_ggml_rows",
     "dequant_mlx_affine",
     "dequant_nvfp4",
+    "dequant_pair1_dense_blob",
+    "dequant_pair1_expert_blob",
+    "dequant_pair1_inner",
+    "dequant_pair1_matrix",
+    "dequant_row_fp8_e4m3fn",
+    "dequant_row_int8",
     "dequant_utq_fp8_passthrough",
     "dequant_utq_int8_gs64",
     "dequant_utq_nf4_gs64",
@@ -155,6 +187,7 @@ __all__ = [
     "detect_wire_format_bytes",
     "exl3_runtime_available",
     "is_mlx_checkpoint",
+    "is_stq_checkpoint",
     "is_utq_checkpoint",
     "needs_engine_fallback",
     "resolve_adapter",

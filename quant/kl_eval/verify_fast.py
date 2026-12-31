@@ -480,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--top1-tol", type=float, default=DEFAULT_TOP1_TOL_PCT, help="Max per-row |top1%%| diff (default 2.0)")
     ap.add_argument("--strict-logit-hash", action="store_true", help="Require exact row_logit_hash match on every row")
     ap.add_argument("--seed", type=int, default=None, help="Optional RNG seed (default: cryptographic CSPRNG)")
-    ap.add_argument("--backend", choices=("auto", "hf", "gguf", "exl3", "utq", "mlx"), default="auto")
+    ap.add_argument("--backend", choices=("auto", "hf", "gguf", "exl3", "utq", "mlx", "stq"), default="auto")
     ap.add_argument("--local-path", type=Path, default=None, help="Optional local quant path")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--mlx-qwen4-norms", choices=vs.MLX_QWEN4_NORM_LAYOUTS, default=None,
@@ -525,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     fmt_sub = str(payload.get("format") or "").lower()
     backend = args.backend
     if backend == "auto":
-        backend = fmt_sub if fmt_sub in ("gguf", "exl3", "utq", "mlx") else "hf"
+        backend = fmt_sub if fmt_sub in ("gguf", "exl3", "utq", "mlx", "stq") else "hf"
     qwen4_norms = payload.get("mlx_qwen4_norms", args.mlx_qwen4_norms)
     if args.mlx_qwen4_norms and (backend != "mlx" or qwen4_norms != args.mlx_qwen4_norms):
         ap.error(f"--mlx-qwen4-norms {args.mlx_qwen4_norms} does not fit this submission "
@@ -558,6 +558,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         row_fn, close_fn = er.make_mlx_row_logit_fn(art, variant=quant_file or None, device=args.device,
                                                     qwen4_norms=qwen4_norms)
+    elif backend == "stq":
+        art = er.resolve_local_or_hf_quant_artifact(
+            quant=hf_repo, fmt="stq", commit_sha=commit_sha, quant_file=quant_file, local_path=args.local_path
+        )
+        utq_autopsy = {}
+        teacher_repo = str(manifest.get("teacher_repo") or fam_key)
+        teacher_rev = str(manifest.get("teacher_revision") or "") or None
+        row_fn, close_fn = er.make_stq_row_logit_fn(
+            art,
+            variant=quant_file or None,
+            config_source=teacher_repo,
+            config_revision=teacher_rev,
+            device=args.device,
+            autopsy_out=utq_autopsy,
+        )
     else:
         art = er.resolve_local_or_hf_quant_artifact(
             quant=hf_repo, fmt="exl3", commit_sha=commit_sha, quant_file=quant_file, local_path=args.local_path

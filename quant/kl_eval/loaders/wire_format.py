@@ -11,12 +11,16 @@ from ..inspect_quant import (
     hf_resolve_model_url,
 )
 from .base import EVAL_BACKEND_DEQUANT_REF, EVAL_BACKEND_ENGINE_LOGITS
+from .stq_adapter import STQ_CONTAINER_EXT, STQ_CONTAINER_MAGIC
+from .utq_adapter import _check_safe_rel_path
 
 
 def detect_wire_format_bytes(head: bytes) -> str:
     """Identify binary container wire format from the leading bytes of a file."""
     if len(head) >= 4 and head[:4] == b"GGUF":
         return "gguf"
+    if len(head) >= len(STQ_CONTAINER_MAGIC) and head[: len(STQ_CONTAINER_MAGIC)] == STQ_CONTAINER_MAGIC:
+        return "stq"
     if len(head) >= 10:
         hdr_len = int.from_bytes(head[:8], "little")
         if 2 <= hdr_len <= 256 * 1024 * 1024 and head[8:9] == b"{":
@@ -40,7 +44,7 @@ def detect_wire_format(
         cands = [
             e
             for e in tree
-            if e["path"].lower().endswith((".gguf", ".safetensors"))
+            if e["path"].lower().endswith((".gguf", ".safetensors", STQ_CONTAINER_EXT))
             and "mmproj" not in e["path"].lower()
         ]
         if variant:
@@ -61,6 +65,9 @@ def detect_wire_format(
         if wire == "gguf":
             out["recommended_adapter"] = "gguf"
             out["recommended_eval_backend"] = EVAL_BACKEND_DEQUANT_REF
+        elif wire == "stq":
+            out["recommended_adapter"] = "stq"
+            out["recommended_eval_backend"] = EVAL_BACKEND_DEQUANT_REF
         elif wire == "safetensors":
             out["recommended_adapter"] = "hf_quant"
             out["recommended_eval_backend"] = EVAL_BACKEND_DEQUANT_REF
@@ -73,13 +80,17 @@ def detect_wire_format(
     if p.is_dir():
         cands_l = sorted(
             fp for fp in p.rglob("*")
-            if fp.is_file() and fp.suffix.lower() in (".gguf", ".safetensors")
+            if (fp.is_file() or (fp.is_symlink() and fp.suffix.lower() == STQ_CONTAINER_EXT))
+            and fp.suffix.lower() in (".gguf", ".safetensors", STQ_CONTAINER_EXT)
         )
         if variant:
             cands_l = [f for f in cands_l if variant.lower() in str(f.relative_to(p)).lower()]
         if not cands_l:
             raise FileNotFoundError(f"No weight files found in {p}")
-        fp = cands_l[0]
+        part1_stq = [f for f in cands_l if f.name.endswith(f"-01{STQ_CONTAINER_EXT}")]
+        fp = part1_stq[0] if part1_stq else cands_l[0]
+        if fp.suffix.lower() == STQ_CONTAINER_EXT:
+            _check_safe_rel_path(p, fp.relative_to(p).as_posix(), f"STQ container {fp.name!r}")
     else:
         fp = p
     with fp.open("rb") as f:
@@ -94,6 +105,9 @@ def detect_wire_format(
     }
     if wire == "gguf":
         out["recommended_adapter"] = "gguf"
+        out["recommended_eval_backend"] = EVAL_BACKEND_DEQUANT_REF
+    elif wire == "stq":
+        out["recommended_adapter"] = "stq"
         out["recommended_eval_backend"] = EVAL_BACKEND_DEQUANT_REF
     elif wire == "safetensors":
         out["recommended_adapter"] = "hf_quant"

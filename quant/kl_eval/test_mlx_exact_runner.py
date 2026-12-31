@@ -425,8 +425,10 @@ def _tiny_mlx_nemotron_h(d, form):
     (d / "config.json").write_text(json.dumps(cfg))
     torch.manual_seed(0)
     ref = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
-    fp32 = {n for n, t in ref.state_dict().items() if t.dtype == torch.float32}
     ref = type(ref)._from_config(ref.config, dtype=torch.bfloat16).eval()
+    for name, m in ref.named_modules():
+        if name.endswith(".mixer.gate"):
+            m.float()  # transformers 5.5.4 builds the router in BF16; ``from_pretrained`` keeps it in FP32
     rng = np.random.default_rng(0)
     out, trellis, stacks = {}, {}, {}
     with torch.no_grad():
@@ -460,15 +462,14 @@ def _tiny_mlx_nemotron_h(d, form):
                         f"{mod}.scales": s.reshape(*lead, -1), f"{mod}.biases": b.reshape(*lead, -1)})
     save_file({k: v.contiguous() for k, v in out.items()}, str(d / "model.safetensors"))
     (d / "config.json").write_text(json.dumps({**cfg, "quantization": {"bits": 4, "group_size": 32}, "trellis": trellis}))
-    return ref, out, fp32
+    return ref, out
 
 
 @pytest.mark.parametrize("form", ["affine", "tcq"])
 def test_mlx_nemotron_h_names_experts_and_fp32_router(tmp_path, form):
     """``backbone.`` names, experts as ``switch_mlp.fc1`` / ``.fc2``, and the router stays in FP32."""
     d = tmp_path / "n"
-    ref, out, fp32 = _tiny_mlx_nemotron_h(d, form)
-    assert {n.rpartition("mixer.")[2] for n in fp32} == {"gate.weight", "gate.e_score_correction_bias"}
+    ref, out = _tiny_mlx_nemotron_h(d, form)
     ids, pos = np.arange(3, 43, dtype=np.int64), np.array([5, 17, 38])
     run, close = er.make_mlx_row_logit_fn(d, device="cpu")
     got = run(ids, pos)
@@ -477,9 +478,11 @@ def test_mlx_nemotron_h_names_experts_and_fp32_router(tmp_path, form):
 
     model = er._build_empty_utq_skeleton(d, dtype=torch.bfloat16)
     _materialize(model, MLXAdapter(d))
-    want = ref.state_dict()
-    for name, t in model.state_dict().items():
+    want, got = ref.state_dict(), model.state_dict()
+    for name, t in got.items():
         assert t.dtype == want[name].dtype and torch.equal(t, want[name]), name
+    fp32 = {n.rpartition("mixer.")[2] for n, t in got.items() if t.dtype == torch.float32}
+    assert fp32 == {"gate.weight", "gate.e_score_correction_bias"}
 
     save_file({**{k: v.contiguous() for k, v in out.items()}, "backbone.layers.0.mixer.other.weight": torch.zeros(4, 4)},
               str(d / "model.safetensors"))

@@ -843,6 +843,7 @@ def _utq_key_candidates(skel_key: str) -> list[str]:
 
 
 _MLX_NEMOTRON_H_EXPERT_LEAVES = {"up_proj": "fc1", "down_proj": "fc2"}
+_NEMOTRON_H_FP32 = (".mixer.gate.weight", ".mixer.gate.e_score_correction_bias")
 
 
 def _mlx_nemotron_h_key(skel_key: str) -> str:
@@ -1169,9 +1170,11 @@ def _materialize_utq_adapter_into_skeleton(
     def _candidates(skel_key: str) -> list[str]:
         return [_mlx_nemotron_h_key(skel_key)] if is_nemotron_h else _utq_key_candidates(skel_key)
 
-    def _dtype_for(meta_t: Any) -> Any:
-        # transformers keeps the router and its score correction in FP32 (``_keep_in_fp32_modules_strict``).
-        return torch.float32 if is_nemotron_h and meta_t.dtype == torch.float32 else dtype
+    def _dtype_for(name: str, meta_t: Any) -> Any:
+        # The router and its score correction stay in FP32 (``_keep_in_fp32_modules_strict``). Some transformers
+        # versions, such as 5.5.4, build them on the skeleton in the default dtype, so their names decide too.
+        fp32 = name.endswith(_NEMOTRON_H_FP32) or meta_t.dtype == torch.float32
+        return torch.float32 if is_nemotron_h and fp32 else dtype
 
     def _load(key: str, dev: Any, shape: tuple[int, ...] | None, as_dtype: Any = dtype) -> torch.Tensor:
         if not (is_mlx and shape):
@@ -1336,7 +1339,7 @@ def _materialize_utq_adapter_into_skeleton(
         shifted = type(model.get_submodule(pname.rpartition(".")[0])).__name__ in shifted_norms
         # FP32 keeps the stored value exactly after - 1 (these modules compute with ``weight.float()``).
         t = _find_adapter_tensor(pname, target_dev, meta_shape=tuple(int(x) for x in meta_p.shape),
-                                 as_dtype=torch.float32 if shifted else _dtype_for(meta_p))
+                                 as_dtype=torch.float32 if shifted else _dtype_for(pname, meta_p))
         if t is None:
             continue
         if tuple(t.shape) != tuple(meta_p.shape):
@@ -1366,7 +1369,7 @@ def _materialize_utq_adapter_into_skeleton(
             else _resolve_device_for_key(bname, device_map=device_map, default_device=default_device)
         )
         t = _find_adapter_tensor(bname, target_dev, meta_shape=tuple(int(x) for x in meta_b.shape),
-                                 as_dtype=_dtype_for(meta_b))
+                                 as_dtype=_dtype_for(bname, meta_b))
         if t is None:
             continue
         if tuple(t.shape) != tuple(meta_b.shape):

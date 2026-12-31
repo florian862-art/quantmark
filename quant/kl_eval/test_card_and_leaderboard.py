@@ -3429,4 +3429,29 @@ def test_unverified_exact_shared_ui_and_fitq2_recipe_fixes(tmp_path: Path) -> No
     assert "independent verification pending" not in fv_q4["explainer"]
 
 
+def test_hy41f_family_registration() -> None:
+    """Hy4.1-flash (MoE + Engram host table): pinned BF16 teacher, footprint split, names, MTP limit, and aliases."""
+    from quant.kl_eval import validate_submission as vs
+
+    assert vs.TEACHERS["hy41f"] == ("tencent/Hy4.1-flash", "0db369642c550cab91645d0c4a6bc1739da2ac0c", "bf16")
+    assert bl.normalize_family("hy41f") == ("hy41f", "Hy4.1-flash", "Hy4.1-flash")
+    assert bl.normalize_family("hy4.1-flash") == ("hy41f", "Hy4.1-flash", "Hy4.1-flash")
+    assert bl.normalize_family("", teacher_id="tencent/Hy4.1-flash@0db369642c")[0] == "hy41f"
+    # Older Hy4-flash / generic Hy4 models are different teachers.
+    assert bl.normalize_family("hy4")[0] != "hy41f"
+    assert bl.normalize_family("hy4-flash")[0] != "hy41f"
+    assert rc.clean_family_display("hy41f") == "Hy4.1-flash"
+    spec = bl.FAMILY_FOOTPRINT_SPECS["hy41f"]
+    assert spec["bpw_mode"] == "decoder_only" and spec["has_host_offload_table"] is True
+    assert vs.OFFLOADED_FAMILIES["hy41f"] == (spec["host_table_name"], *spec["host_table_gib_bounds"])
+    # The BF16 Engram tables are 118.02 GiB.
+    table_gib = (spec["total_params"] - spec["decoder_params"]) * 2 / 2**30
+    lo, hi = spec["host_table_gib_bounds"]
+    assert lo < table_gib < hi
+    assert "hy41f" in bl.DEFAULT_MODEL_TABS and "hy41f" in bl.MODEL_TEACHER_INFO
+    assert bl.MODEL_TEACHER_INFO["hy41f"]["offload_storage"] == "nvme"
+    assert bl.MODEL_KV_SPECS["hy41f"]["bytes_per_token_bf16"] == 14592.0
+    assert vs.TEACHER_MTP_PARAMS["hy41f"] == 852_115_240
+    assert vs.mtp_excluded_limit_gib("hy41f") == 1.603
+
 

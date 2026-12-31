@@ -94,6 +94,11 @@ FAMILY_BUCKET_MAP = {
     "muse-glimmer-1.5-30b": ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B"),
     "muse-glimmer": ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B"),
     "muse_glimmer": ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B"),
+    "hy41f": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
+    "hy4.1-flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
+    "hy41-flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
+    "hy4_1_flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
+    "hy4.1_flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
     "llama4": ("llama4", "Llama-4-Scout", "Llama-4-Scout"),
     "qwen3.5": ("qwen35", "Qwen3.5-72B", "Qwen3.5-72B"),
     "minimax": ("minimax", "MiniMax-M2.5", "MiniMax-M2.5"),
@@ -150,6 +155,19 @@ MODEL_TEACHER_INFO: dict[str, dict[str, str]] = {
         "arch_summary": "743B looped sparse MoE (78 physical layers, 28 looped x2 = 106 stages, 256 experts)",
         "explainer": (
             "Scored token-for-token against native BF16 zai-org/GLM-5.4-BF16 teacher logits across "
+            "the frozen QuantMark v1.0 multi-domain corpus and fast_core 10-domain prefix of full_standard. "
+            "Lower Macro KL (higher Fidelity %) means closer teacher agreement."
+        ),
+    },
+    "hy41f": {
+        "display_name": "Hy4.1-flash",
+        "short_name": "Hy4.1-flash",
+        "teacher_repo": "tencent/Hy4.1-flash",
+        "teacher_precision": "Native BF16",
+        "offload_storage": "nvme",
+        "arch_summary": "219B sparse MoE + Engram memory table (42 layers, 512 experts)",
+        "explainer": (
+            "Scored token-for-token against native BF16 tencent/Hy4.1-flash teacher logits across "
             "the frozen QuantMark v1.0 multi-domain corpus and fast_core 10-domain prefix of full_standard. "
             "Lower Macro KL (higher Fidelity %) means closer teacher agreement."
         ),
@@ -353,6 +371,16 @@ MODEL_OFFICIAL_REFS: dict[str, dict[str, Any]] = {
         },
         "vertical_ref": None,
     },
+    "hy41f": {
+        "top_line": {
+            "label": "Official BF16",
+            "repo": "tencent/Hy4.1-flash",
+            "precision": "BF16",
+            "fidelity_pct": 100.0,
+            "kl": 0.0,
+        },
+        "vertical_ref": None,
+    },
     "mistral5-nano": {
         "top_line": {
             "label": "Official Native FP8+MXFP4",
@@ -438,6 +466,12 @@ MODEL_SWEET_SPOT: dict[str, dict[str, Any]] = {
         "rule_text": "<= 6.0 GPU bpw and >= 80% fidelity (hides near-base Q6/Q8 and broken ultra-low-bit quants)",
     },
     "muse-glimmer-30b": {
+        "mode": "bpw",
+        "max_gpu_bpw": 6.0,
+        "min_fidelity_pct": 80.0,
+        "rule_text": "<= 6.0 GPU bpw and >= 80% fidelity (hides near-base Q6/Q8 and broken ultra-low-bit quants)",
+    },
+    "hy41f": {
         "mode": "bpw",
         "max_gpu_bpw": 6.0,
         "min_fidelity_pct": 80.0,
@@ -569,6 +603,15 @@ MODEL_KV_SPECS: dict[str, dict[str, Any]] = {
         "source": "estimated",
         "source_label": "Estimated from HF config.json BF16 KV (40,960 B/tok global k=v + 0.78 GiB SWA-1024)",
     },
+    # 12 global DSA/MLA layers x (512 latent + 64 rotary key) x 2 B, plus their pooled indexer keys (128 x 2 B per 4 tokens);
+    # the 30 sliding-window layers hold at most 512 tokens each.
+    "hy41f": {
+        "bytes_per_token_bf16": 14592.0,
+        "fixed_swa_bytes": 17694720,
+        "native_max_ctx": 1048576,
+        "source": "estimated",
+        "source_label": "Estimated from HF config.json BF16 KV (14,592 B/tok global MLA + indexer + 0.016 GiB SWA-512)",
+    },
 }
 
 
@@ -628,7 +671,7 @@ def _is_arm_in_sweet_spot(arm: dict[str, Any], spec: dict[str, Any]) -> bool:
                 pass
     return True
 
-DEFAULT_MODEL_TABS = ("qwen4", "qwen38", "ds41", "glm53", "glm54", "gemma4-26b", "gemma4-31b", "muse-glimmer-30b", "kimi", "glm53-full", "mistral5-nano", "mistral5-flash")
+DEFAULT_MODEL_TABS = ("qwen4", "qwen38", "ds41", "glm53", "glm54", "gemma4-26b", "gemma4-31b", "muse-glimmer-30b", "kimi", "glm53-full", "mistral5-nano", "mistral5-flash", "hy41f")
 
 # Kindling AI brand SVGs (embedded fallbacks keep standalone public exports 100% self-contained)
 KINDLING_FAVICON_SVG = (
@@ -1248,6 +1291,8 @@ def normalize_family(raw_family: str, arm_name: str = "", teacher_id: str = "") 
             return FAMILY_BUCKET_MAP["qwen4"]
         if "ds41" in k or "ds4.1" in k or "deepseek" in k:
             return FAMILY_BUCKET_MAP["ds41"]
+        if "hy4.1-flash" in k or "hy41-flash" in k or "hy41f" in k or "hy4_1_flash" in k or "hy4.1_flash" in k:
+            return FAMILY_BUCKET_MAP["hy41f"]
         if "kimi" in k:
             return FAMILY_BUCKET_MAP["kimi"]
         if "glm-5.4" in k or "glm5.4" in k or "glm54" in k or "glm_5.4" in k:
@@ -1310,7 +1355,7 @@ def _normalize_offload_note(fam_key: str, note: str | None) -> str | None:
     """Normalize display offload_note at build time without mutating sealed receipts."""
     if not note:
         return note
-    if fam_key == "ds41":
+    if fam_key in ("ds41", "hy41f"):
         norm = re.sub(r"\bin\s+(?:system|host)\s+ram\b", "streamed from NVMe", note, flags=re.IGNORECASE)
         return norm[:80]
     return note
@@ -3300,7 +3345,7 @@ def _build_serving_recipes(rec: dict[str, Any]) -> list[dict[str, Any]]:
             cmd=f"llama-server -hf {hf_sel} -ngl 99 -fa on -c 32768 --port 8080",
         ),
     ]
-    if fam in ("ds41", "glm53", "glm54"):
+    if fam in ("ds41", "glm53", "glm54", "hy41f"):
         recipes.append(
             _recipe(
                 rid=f"{fam}-gguf-ik-llamacpp",
@@ -3336,7 +3381,7 @@ def _build_serving_recipes(rec: dict[str, Any]) -> list[dict[str, Any]]:
             cmd=f"lms get {repo or '<owner>/<repo>'}",
         )
     )
-    if fam not in ("ds41", "glm53", "glm54"):
+    if fam not in ("ds41", "glm53", "glm54", "hy41f"):
         recipes.append(
             _recipe(
                 rid=f"{fam}-gguf-ollama",
@@ -13199,6 +13244,14 @@ FAMILY_FOOTPRINT_SPECS: dict[str, dict[str, Any]] = {
         "decoder_params": 551_915_293_840,
         "total_params": 748_494_643_824,
         "host_table_gib_bounds": (40.0, 420.0),
+        "bpw_mode": "decoder_only",
+    },
+    "hy41f": {
+        "has_host_offload_table": True,
+        "host_table_name": "Engram",
+        "decoder_params": 155_578_270_229,
+        "total_params": 218_938_886_165,
+        "host_table_gib_bounds": (40.0, 130.0),
         "bpw_mode": "decoder_only",
     },
     "qwen4": {

@@ -116,6 +116,11 @@ FAMILY_DISPLAY = {
     "muse-glimmer-1.5-30b": "Muse-Glimmer-1.5-30B",
     "muse-glimmer": "Muse-Glimmer-1.5-30B",
     "muse_glimmer": "Muse-Glimmer-1.5-30B",
+    "hy41f": "Hy4.1-flash",
+    "hy4.1-flash": "Hy4.1-flash",
+    "hy41-flash": "Hy4.1-flash",
+    "hy4_1_flash": "Hy4.1-flash",
+    "hy4.1_flash": "Hy4.1-flash",
 }
 
 SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -284,6 +289,7 @@ PUBLIC_THIRD_PARTY_FITQ_REPOS: frozenset[str] = frozenset(
         "wrldsuksgo2mars/glm-5.4-fitq2-k4",
         "wrldsuksgo2mars/glm-5.4-fitq2-3.25bpw",
         "wrldsuksgo2mars/glm-5.4-fitq2-2bpw",
+        "wrldsuksgo2mars/hy4.1-flash-fitq2-4bpw-cal-v5",
     }
 )
 _HF_OWNER_REPO_RE = re.compile(r"^[a-z0-9_.-]+/[a-z0-9_.-]+$")

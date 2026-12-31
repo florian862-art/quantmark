@@ -113,6 +113,11 @@ FAMILY_BUCKET_MAP = {
     "hy41-flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
     "hy4_1_flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
     "hy4.1_flash": ("hy41f", "Hy4.1-flash", "Hy4.1-flash"),
+    "cascade3-30b": ("cascade3-30b", "Nemotron-Cascade-3-30B-A3B", "Nemotron-Cascade-3-30B-A3B"),
+    "cascade3_30b": ("cascade3-30b", "Nemotron-Cascade-3-30B-A3B", "Nemotron-Cascade-3-30B-A3B"),
+    "cascade-3-30b": ("cascade3-30b", "Nemotron-Cascade-3-30B-A3B", "Nemotron-Cascade-3-30B-A3B"),
+    "nemotron-cascade-3-30b": ("cascade3-30b", "Nemotron-Cascade-3-30B-A3B", "Nemotron-Cascade-3-30B-A3B"),
+    "nemotron-labs-cascade-3-30b-a3b": ("cascade3-30b", "Nemotron-Cascade-3-30B-A3B", "Nemotron-Cascade-3-30B-A3B"),
     "llama4": ("llama4", "Llama-4-Scout", "Llama-4-Scout"),
     "qwen3.5": ("qwen35", "Qwen3.5-72B", "Qwen3.5-72B"),
     "minimax": ("minimax", "MiniMax-M2.5", "MiniMax-M2.5"),
@@ -286,6 +291,17 @@ MODEL_TEACHER_INFO: dict[str, dict[str, str]] = {
             "Lower Macro KL (higher Fidelity %) means closer teacher agreement."
         ),
     },
+    "cascade3-30b": {
+        "display_name": "Nemotron-Cascade-3-30B-A3B",
+        "short_name": "Nemotron-Cascade-3-30B-A3B",
+        "teacher_repo": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+        "teacher_precision": "Native BF16",
+        "arch_summary": "31.6B hybrid Mamba-2 MoE (52L: 23 Mamba-2, 23 MoE with 128 experts, 6 attention)",
+        "explainer": (
+            "Scored token-for-token against native BF16 nvidia/Nemotron-Labs-Cascade-3-30B-A3B teacher logits "
+            "across the frozen QuantMark v1.0 multi-domain corpus and fast_core 10-domain prefix of full_standard."
+        ),
+    },
 }
 
 # Verified official base checkpoint reference lines (from HF safetensors headers)
@@ -401,6 +417,16 @@ MODEL_OFFICIAL_REFS: dict[str, dict[str, Any]] = {
         "top_line": {
             "label": "Official BF16",
             "repo": "tencent/Hy4.1-flash",
+            "precision": "BF16",
+            "fidelity_pct": 100.0,
+            "kl": 0.0,
+        },
+        "vertical_ref": None,
+    },
+    "cascade3-30b": {
+        "top_line": {
+            "label": "Official BF16",
+            "repo": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
             "precision": "BF16",
             "fidelity_pct": 100.0,
             "kl": 0.0,
@@ -541,6 +567,12 @@ MODEL_SWEET_SPOT: dict[str, dict[str, Any]] = {
         "min_fidelity_pct": 80.0,
         "rule_text": "<= 6.0 GPU bpw and >= 80% fidelity (hides near-base Q6/Q8 and broken ultra-low-bit quants)",
     },
+    "cascade3-30b": {
+        "mode": "bpw",
+        "max_gpu_bpw": 6.0,
+        "min_fidelity_pct": 80.0,
+        "rule_text": "<= 6.0 GPU bpw and >= 80% fidelity (hides near-base Q6/Q8 and broken ultra-low-bit quants)",
+    },
     "mistral5-nano": {
         "mode": "ratio_of_base",
         "max_base_ratio": 0.90,
@@ -653,6 +685,15 @@ MODEL_KV_SPECS: dict[str, dict[str, Any]] = {
         "source": "published",
         "source_label": "Published BF16 KV (3,980 B/tok)",
     },
+    "cascade3-30b": {
+        # 6 attention layers x (K + V) x 2 KV heads x 128 dims x 2 bytes. The 23 Mamba-2 layers keep a fixed
+        # state instead: (64 heads x 64 dims x 128 SSM states + 6144 conv channels x 4) x 2 bytes each.
+        "bytes_per_token_bf16": 6144.0,
+        "fixed_swa_bytes": 25247744,
+        "native_max_ctx": 1048576,
+        "source": "estimated",
+        "source_label": "Estimated from HF config.json BF16 KV (6,144 B/tok on 6 attention layers + 0.02 GiB Mamba-2 state)",
+    },
     "qwen38": {
         "bytes_per_token_bf16": 69632.0,
         "fixed_swa_bytes": 0,
@@ -758,7 +799,7 @@ def _is_arm_in_sweet_spot(arm: dict[str, Any], spec: dict[str, Any]) -> bool:
                 pass
     return True
 
-DEFAULT_MODEL_TABS = ("qwen4", "qwen38", "ds41", "glm53", "glm54", "gemma4-26b", "gemma4-31b", "muse-glimmer-30b", "kimi", "glm53-full", "mistral5-nano", "mistral5-flash", "ling-3.3-flash", "hy41f")
+DEFAULT_MODEL_TABS = ("qwen4", "qwen38", "ds41", "glm53", "glm54", "gemma4-26b", "gemma4-31b", "muse-glimmer-30b", "cascade3-30b", "kimi", "glm53-full", "mistral5-nano", "mistral5-flash", "ling-3.3-flash", "hy41f")
 
 # Kindling AI brand SVGs (embedded fallbacks keep standalone public exports 100% self-contained)
 KINDLING_FAVICON_SVG = (
@@ -1417,6 +1458,8 @@ def normalize_family(raw_family: str, arm_name: str = "", teacher_id: str = "") 
             if m_sz is None or m_sz.group(1) == "30":
                 return FAMILY_BUCKET_MAP["muse-glimmer-30b"]
             return None
+        if re.search(r"cascade[-_. ]?3[-_. ]30b", k):
+            return FAMILY_BUCKET_MAP["cascade3-30b"]
         if "inkling" in k:
             return FAMILY_BUCKET_MAP["inkling2"]
         if "ling-3.3" in k or "ling3.3" in k or "ling33" in k or "ling-33" in k:
@@ -13570,6 +13613,18 @@ FAMILY_FOOTPRINT_SPECS: dict[str, dict[str, Any]] = {
         "host_table_gib_bounds": (0.0, 0.0),
         "bpw_mode": "total",
     },
+    "cascade3-30b": {
+        # Sum of the BF16 tensor shapes in the safetensors headers of the pinned teacher. The 2,944 FP32
+        # values of e_score_correction_bias are not counted.
+        "has_host_offload_table": False,
+        "decoder_params": 31_577_937_344,
+        "total_params": 31_577_937_344,
+        "host_table_gib_bounds": (0.0, 0.0),
+        "bpw_mode": "total",
+        # The experts are 1856 wide, not a multiple of 256, so llama.cpp can't use its Q1 to Q3 K- and I-quants for
+        # them and takes 4.5 bits or more (published GGUFs: Q1 4.53, Q2 4.53-4.58, Q3 4.54-5.26, Q4_K_M 6.21-6.26 bpw).
+        "tier_max_bpw": {"q4": 6.4, "q3": 5.4, "q2": 4.7, "q1": 4.7},
+    },
 }
 
 _TIER_Q4_RE = re.compile(r"(?:^|[-_.\s])(?:ud-)?(?:i?q4|mxfp4|nvfp4|int4|k4)(?:[-_.\s]|$)", re.I)
@@ -13857,31 +13912,32 @@ def validate_leaderboard_invariants(
                 # Quant-tier physical sanity check (unless explicitly audited override)
                 if not a.get("bpw_sanity_override_reason"):
                     large_model = float(spec["decoder_params"]) >= 100_000_000_000
+                    tier_max = spec.get("tier_max_bpw") or {}
                     # Strip '-k4d' dense suffix so bit272-k4d isn't misclassified as a K4 tier
                     arm_clean = re.sub(r"-k\d+d\b", "", arm, flags=re.I)
                     if _TIER_Q4_RE.search(arm_clean) and "k4p5" not in arm_clean.lower() and "q4-k-routed" not in arm_clean.lower():
-                        hi_q4 = 5.2 if large_model else 6.2
+                        hi_q4 = tier_max.get("q4", 5.2 if large_model else 6.2)
                         if not (3.0 <= bpw_f <= hi_q4):
                             errs.append(
                                 f"[{fam}:{arm}] Q4/k4 physical sanity violation: effective_bpw={bpw_f:.3f} "
                                 f"outside [3.0, {hi_q4}]"
                             )
                     elif _TIER_Q3_RE.search(arm_clean):
-                        hi_q3 = 4.4 if large_model else 4.9
+                        hi_q3 = tier_max.get("q3", 4.4 if large_model else 4.9)
                         if not (2.0 <= bpw_f <= hi_q3):
                             errs.append(
                                 f"[{fam}:{arm}] Q3/k3 physical sanity violation: effective_bpw={bpw_f:.3f} "
                                 f"outside [2.0, {hi_q3}]"
                             )
                     elif _TIER_Q2_RE.search(arm_clean):
-                        hi_q2 = 3.5 if large_model else 4.0
+                        hi_q2 = tier_max.get("q2", 3.5 if large_model else 4.0)
                         if not (1.5 <= bpw_f <= hi_q2):
                             errs.append(
                                 f"[{fam}:{arm}] Q2/k2 physical sanity violation: effective_bpw={bpw_f:.3f} "
                                 f"outside [1.5, {hi_q2}]"
                             )
                     elif _TIER_Q1_RE.search(arm_clean):
-                        hi_q1 = 2.5 if large_model else 2.8
+                        hi_q1 = tier_max.get("q1", 2.5 if large_model else 2.8)
                         if not (1.0 <= bpw_f <= hi_q1):
                             errs.append(
                                 f"[{fam}:{arm}] Q1/k1.5 physical sanity violation: effective_bpw={bpw_f:.3f} "

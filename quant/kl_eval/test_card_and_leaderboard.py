@@ -3563,3 +3563,91 @@ def test_hy41f_family_registration() -> None:
     assert vs.mtp_excluded_limit_gib("hy41f") == 1.603
 
 
+def test_cascade3_30b_family_registration_and_footprint(tmp_path: Path) -> None:
+    """Nemotron-Cascade-3-30B-A3B family routing, teacher pin, KV estimate, and total-footprint bpw."""
+    from quant.kl_eval import validate_submission as vs
+    from scripts import reemit_legacy_cvar5 as reemit
+
+    name = "Nemotron-Cascade-3-30B-A3B"
+    repo = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+    bucket = ("cascade3-30b", name, name)
+    for raw in ("cascade3-30b", "cascade3_30b", "cascade-3-30b", "nemotron-cascade-3-30b", repo.split("/")[1].lower()):
+        assert bl.normalize_family(raw) == bucket
+        assert rc.clean_family_display(raw) == name
+    assert bl.normalize_family("", arm_name="Nemotron-Labs-Cascade-3-30B-A3B-IQ4_XS-gguf") == bucket
+    assert bl.normalize_family("", teacher_id=repo) == bucket
+    assert bl.normalize_family("", arm_name="nemotron_cascade_3_30b_a3b_q4_k_m") == bucket
+    for spelled in ("Nemotron Cascade 3 30B A3B", "Nemotron.Cascade.3.30B"):
+        assert bl.normalize_family(spelled) == bucket
+        assert bl.normalize_family("", arm_name=spelled) == bucket
+    for other in ("nemotron-cascade-3-300b", "nemotron-cascade-3.5-30b", "nemotron-cascade-2-30b-a3b", "nemotron-3-nano-30b-a3b"):
+        assert bl.normalize_family(other)[0] != "cascade3-30b"
+    assert "cascade3-30b" in bl.DEFAULT_MODEL_TABS
+
+    # Teacher pin and official BF16 reference point at the same repo
+    assert vs.TEACHERS["cascade3-30b"] == (repo, "382ac0c782af4bf77e1648df08cbfd219b99dcf1", "bf16")
+    assert bl.MODEL_TEACHER_INFO["cascade3-30b"]["teacher_repo"] == repo
+    assert bl.MODEL_OFFICIAL_REFS["cascade3-30b"]["top_line"]["repo"] == repo
+    assert vs.TEACHER_MTP_PARAMS["cascade3-30b"] == 0
+
+    assert reemit._infer_family_from_arm(Path("nemotron_cascade_3_30b_q4"), {}, {}) == "cascade3-30b"
+
+    # KV: 6 of 52 layers are attention; the 23 Mamba-2 layers keep a fixed state
+    kv = bl.MODEL_KV_SPECS["cascade3-30b"]
+    assert kv["bytes_per_token_bf16"] == 6 * 2 * 2 * 128 * 2
+    assert kv["fixed_swa_bytes"] == 23 * (64 * 64 * 128 + 6144 * 4) * 2
+    assert kv["native_max_ctx"] == 1_048_576
+
+    # Fully GPU-resident: decoder == total params, so GPU bpw and total bpw agree
+    spec = bl.FAMILY_FOOTPRINT_SPECS["cascade3-30b"]
+    assert spec["has_host_offload_table"] is False
+    assert spec["decoder_params"] == spec["total_params"] == 31_577_937_344
+
+    # llama.cpp can't store the 1856-wide experts below about 4.5 bits with Q1 to Q3 types, so ordinary small files
+    # are larger than in other families. Sizes far above that are still rejected, and other families keep their limits.
+    def tier_errors(family: str, tag: str, tier_bpw: float) -> list[str]:
+        params = bl.FAMILY_FOOTPRINT_SPECS[family]["total_params"]
+        gib = tier_bpw * params / 8 / 1024**3
+        row = {
+            "arm": f"{family}-example-{tag}", "family_key": family, "gpu_vram_gib": gib, "ram_offload_gib": 0.0,
+            "total_footprint_gib": gib, "effective_bpw": tier_bpw, "vram_split_recorded": True,
+        }
+        return [e for e in bl.validate_leaderboard_invariants({"arms": [row]}) if "physical sanity" in e]
+
+    for tag, normal, too_big in (("iq1-m", 4.53, 4.8), ("iq2-xxs", 4.58, 4.8), ("q3-k-l", 5.26, 5.5), ("q4-k-m", 6.26, 6.5)):
+        assert tier_errors("cascade3-30b", tag, normal) == []
+        assert len(tier_errors("cascade3-30b", tag, too_big)) == 1
+        assert len(tier_errors("muse-glimmer-30b", tag, normal)) == 1
+
+    # A GGUF arm builds into its own tab and passes the leaderboard invariants
+    res = tmp_path / "res"
+    slug = "nemotron-cascade-3-30b-a3b-iq4_xs-gguf"
+    bpw = round(14.0 * 8 * 1024**3 / spec["total_params"], 3)
+    adir = _write_arm(
+        res, slug, family="cascade3-30b", fmt="gguf", effective_bpw=bpw, disk_size_gib=14.0, v1_fields=True,
+        hf_repo="example/Nemotron-Cascade-3-30B-A3B-GGUF",
+    )
+    mp = adir / "run_meta.json"
+    rm = json.loads(mp.read_text(encoding="utf-8"))
+    rm.update({
+        "gpu_vram_gib": 14.0,
+        "ram_offload_gib": 0.0,
+        "total_footprint_gib": 14.0,
+        "commit_sha": "a" * 40,
+        "teacher_repo": repo,
+        "teacher_revision": vs.TEACHERS["cascade3-30b"][1],
+    })
+    mp.write_text(json.dumps(rm), encoding="utf-8")
+    payload = bl.build_leaderboard(
+        results_dir=res,
+        out_dir=tmp_path / "out",
+        public=True,
+        skip_cards=True,
+        assets_src=tmp_path / "none",
+        validate_invariants=True,
+    )
+    (arm,) = [a for a in payload["arms"] if a["family_key"] == "cascade3-30b"]
+    assert arm["effective_bpw"] == pytest.approx(bpw, abs=0.01)
+    assert arm["ram_offload_gib"] == 0.0
+    (tab,) = [m for m in payload["models"] if m["key"] == "cascade3-30b"]
+    assert tab["display_name"] == name

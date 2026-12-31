@@ -88,6 +88,8 @@ TEACHERS = {
     "muse-glimmer-30b": ("meta-models/Muse-Glimmer-1.5-30B", "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa", "bf16"),
     "ling-3.3-flash": ("inclusionAI/Ling-3.3-flash", "dc830a57e4d00d675978946b7a48f33115a6af6c", "bf16"),
     "hy41f": ("tencent/Hy4.1-flash", "0db369642c550cab91645d0c4a6bc1739da2ac0c", "bf16"),
+    # Hugging Face revision. Before 39e6b2a1 (2026-12-23) the tokenizer added <s> to every text; same weights.
+    "cascade3-30b": ("nvidia/Nemotron-Labs-Cascade-3-30B-A3B", "382ac0c782af4bf77e1648df08cbfd219b99dcf1", "bf16"),
 }
 # Families whose official source checkpoint uses native FP8 or mixed FP8/FP4 or BF16/MXFP4 weights computed in BF16.
 TEACHER_ALLOWED_DTYPES: dict[str, set[str]] = {
@@ -119,6 +121,7 @@ TEACHER_MTP_PARAMS: dict[str, int] = {
     "muse-glimmer-30b": 0,
     "ling-3.3-flash": 0,
     "hy41f": 852_115_240,
+    "cascade3-30b": 0,
 }
 # pack_corpus: seven public fast rows per domain and fourteen extension rows.
 MIN_ROWS = {"fast_core": 7, "full_standard": 21, "full_release": 21}

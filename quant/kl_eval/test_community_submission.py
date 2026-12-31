@@ -351,6 +351,22 @@ def test_stq_community_format():
     assert vs.validate_submission_dict(payload) == []
 
 
+def test_cascade3_30b_community_submission():
+    """A Cascade 3 row needs the pinned snapshot, and has no MTP weights to leave out of the size."""
+    repo, rev, dtype = vs.TEACHERS["cascade3-30b"]
+    base = dict(
+        valid_submission(), model_family="cascade3-30b", teacher_repo=repo, teacher_revision=rev, teacher_dtype=dtype,
+        slug="nemotron-cascade-3-30b-a3b-example-q4-k-m", hf_repo="example/Nemotron-Cascade-3-30B-A3B-GGUF",
+        disk_size_gib=22.832, gpu_vram_gib=22.832, ram_offload_gib=0.0, effective_bpw=6.211, routed_bpw=6.211)
+    del base["offload_note"]
+    assert vs.validate_submission_dict(reseal(dict(base))) == []
+    for bad in (dict(teacher_revision="a" * 40), dict(teacher_repo="nvidia/Nemotron-Cascade-2-30B-A3B"), dict(teacher_dtype="fp8")):
+        errs = vs.validate_submission_dict(reseal(dict(base, **bad)))
+        assert any("unknown teacher snapshot or precision" in e for e in errs), bad
+    errs = vs.validate_submission_dict(reseal(dict(base, mtp_excluded_gib=0.5, disk_size_gib=23.332)))
+    assert any("exceeds the cascade3-30b limit" in e for e in errs)
+
+
 def test_mtp_exclusion_is_limited_by_the_teacher():
     assert vs.TEACHER_MTP_PARAMS.keys() == vs.TEACHERS.keys()
     # A full BF16 qwen4 MTP layer (1.599 GiB) is fine; more means other weights were left out.

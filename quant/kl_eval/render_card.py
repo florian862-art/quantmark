@@ -135,6 +135,11 @@ FAMILY_DISPLAY = {
     "hy41-flash": "Hy4.1-flash",
     "hy4_1_flash": "Hy4.1-flash",
     "hy4.1_flash": "Hy4.1-flash",
+    "cascade3-30b": "Nemotron-Cascade-3-30B-A3B",
+    "cascade3_30b": "Nemotron-Cascade-3-30B-A3B",
+    "cascade-3-30b": "Nemotron-Cascade-3-30B-A3B",
+    "nemotron-cascade-3-30b": "Nemotron-Cascade-3-30B-A3B",
+    "nemotron-labs-cascade-3-30b-a3b": "Nemotron-Cascade-3-30B-A3B",
 }
 
 SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")

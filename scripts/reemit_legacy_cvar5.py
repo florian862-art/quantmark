@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -59,6 +60,7 @@ DEFAULT_FAMILY_PACKED_MAP: dict[str, str] = {
     "mistral5-flash": "mistral-5-nano-95b",
     "muse-glimmer-30b": "muse-glimmer-1.5-30b",
     "hy41f": "hy4.1-flash",
+    "cascade3-30b": "nemotron-cascade-3-30b-a3b",
 }
 
 
@@ -112,6 +114,8 @@ def _infer_family_from_arm(arm_dir: Path, summary: dict[str, Any], run_meta: dic
         return "mistral5-flash"
     if "muse-glimmer" in blob or "muse_glimmer" in blob:
         return "muse-glimmer-30b"
+    if re.search(r"cascade[-_. ]?3[-_. ]30b", blob):
+        return "cascade3-30b"
     raise ValueError(f"Cannot map arm {arm_dir.name!r} to a packed corpus family (blob={blob!r})")
 
 

@@ -79,12 +79,14 @@ TEACHERS = {
     "mistral5-nano": ("mistralai/NemoChonk-Nano-95B-A7B-Preview", "734979ee6f2e51b194a223139ce58b00f7a6dde2", "bf16"),
     "mistral5-flash": ("mistralai/NemoChonk-Flash-422B-A24B-Preview", "5941d164b2d55751022d52304750b9878eafac29", "bf16"),
     "muse-glimmer-30b": ("meta-models/Muse-Glimmer-1.5-30B", "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa", "bf16"),
+    "ling-3.3-flash": ("inclusionAI/Ling-3.3-flash", "dc830a57e4d00d675978946b7a48f33115a6af6c", "bf16"),
 }
-# Families whose official source checkpoint uses mixed FP8/FP4 or BF16/MXFP4 weights computed in BF16.
+# Families whose official source checkpoint uses native FP8 or mixed FP8/FP4 or BF16/MXFP4 weights computed in BF16.
 TEACHER_ALLOWED_DTYPES: dict[str, set[str]] = {
     "ds41": {"fp8_fp4_official", "bf16"},
     "mistral5-nano": {"fp8_mxfp4_official", "bf16"},
     "mistral5-flash": {"bf16_mxfp4_official", "bf16"},
+    "ling-3.3-flash": {"fp8_official", "bf16"},
 }
 # Families with mandatory host-RAM offload tables (PLE / Engram):
 # (table_name, min_ram_offload_gib, max_ram_offload_gib) matching FAMILY_FOOTPRINT_SPECS.
@@ -106,6 +108,7 @@ TEACHER_MTP_PARAMS: dict[str, int] = {
     "mistral5-nano": 3_300_300_288,
     "mistral5-flash": 11_540_386_560,
     "muse-glimmer-30b": 0,
+    "ling-3.3-flash": 0,
 }
 # pack_corpus: seven public fast rows per domain and fourteen extension rows.
 MIN_ROWS = {"fast_core": 7, "full_standard": 21, "full_release": 21}

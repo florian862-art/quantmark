@@ -1630,6 +1630,126 @@ def make_mlx_row_logit_fn(
         adapter.close()
 
 
+def _build_empty_stq_skeleton(
+    config_source: Path | str,
+    *,
+    revision: str | None = None,
+    dtype: Any,
+    trust_remote_code: bool = False,
+) -> Any:
+    """Build an unquantized `meta`-device transformers skeleton from a local dir or HF repo ID."""
+    p = Path(config_source)
+    if p.exists():
+        return _build_empty_utq_skeleton(p, dtype=dtype, trust_remote_code=trust_remote_code)
+    import torch
+    import transformers
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg_kwargs: dict[str, Any] = {"trust_remote_code": trust_remote_code}
+    if revision:
+        cfg_kwargs["revision"] = revision
+    cfg = AutoConfig.from_pretrained(str(config_source), **cfg_kwargs)
+    _strip_quantization_config(cfg)
+    for obj in (cfg, getattr(cfg, "text_config", None)):
+        if obj is not None:
+            attr = "dtype" if hasattr(obj, "dtype") else "torch_dtype"
+            try:
+                setattr(obj, attr, dtype)
+            except Exception:
+                pass
+    archs = list(getattr(cfg, "architectures", []) or [])
+    has_text_cfg = getattr(cfg, "text_config", None) is not None and hasattr(cfg, "get_text_config")
+    with torch.device("meta"):
+        if has_text_cfg:
+            try:
+                return AutoModelForCausalLM.from_config(
+                    cfg.get_text_config(), trust_remote_code=trust_remote_code
+                )
+            except (ValueError, KeyError):
+                pass
+            if hasattr(cfg, "language_model_only"):
+                cfg.language_model_only = True
+            for cls_name in archs:
+                cls = getattr(transformers, cls_name, None)
+                if cls is None and cls_name == "Qwen4MoeForConditionalGeneration":
+                    cls = getattr(transformers, "Qwen4ExpForConditionalGeneration", None)
+                if cls is not None:
+                    return cls(cfg)
+            auto_it = getattr(transformers, "AutoModelForImageTextToText", None)
+            if auto_it is not None:
+                return auto_it.from_config(cfg, trust_remote_code=trust_remote_code)
+        try:
+            return AutoModelForCausalLM.from_config(cfg, trust_remote_code=trust_remote_code)
+        except (ValueError, KeyError):
+            for cls_name in archs:
+                cls = getattr(transformers, cls_name, None)
+                if cls is not None:
+                    return cls(cfg)
+            raise
+
+
+def make_stq_row_logit_fn(
+    pack_path: Path | str,
+    *,
+    variant: str | None = None,
+    config_source: Path | str | None = None,
+    config_revision: str | None = None,
+    device: str = "auto",
+    dtype_str: str = "bf16",
+    trust_remote_code: bool = False,
+    autopsy_out: dict[str, Any] | None = None,
+    _adapter: Any = None,
+    _skeleton: Any = None,
+) -> tuple[Callable[[np.ndarray, np.ndarray], Any], Callable[[], None]]:
+    """Build a `dequant_ref_only` full-vocab logit callable backed by `STQAdapter` (PAIR1 v8)."""
+    import torch
+
+    if __package__:
+        from .loaders.stq_adapter import STQAdapter
+    else:
+        from loaders.stq_adapter import STQAdapter
+
+    dtype_map: dict[str, Any] = {
+        "auto": torch.bfloat16,
+        "bf16": torch.bfloat16,
+        "fp16": torch.float16,
+        "fp32": torch.float32,
+    }
+    req_dtype = dtype_map.get((dtype_str or "bf16").lower(), torch.bfloat16)
+    p = Path(pack_path)
+    cfg_src: Path | str = config_source if config_source is not None else (p.parent if p.is_file() else p)
+    skeleton = (
+        _skeleton
+        if _skeleton is not None
+        else _build_empty_stq_skeleton(
+            cfg_src, revision=config_revision, dtype=req_dtype, trust_remote_code=trust_remote_code
+        )
+    )
+    skel_keys = set(skeleton.state_dict().keys())
+    wants_fused_moe = any(
+        k.endswith(".experts.gate_up_proj") or k.endswith(".experts.gate_up_proj.weight")
+        for k in skel_keys
+    )
+    can_reuse = _adapter is not None and getattr(_adapter, "_fuse_moe_experts", wants_fused_moe) == wants_fused_moe
+    owns_adapter = not can_reuse
+    adapter = _adapter if can_reuse else STQAdapter(p, variant=variant, fuse_moe_experts=wants_fused_moe)
+    try:
+        return make_utq_row_logit_fn(
+            p,
+            variant=variant,
+            device=device,
+            dtype_str=dtype_str,
+            trust_remote_code=trust_remote_code,
+            autopsy_out=autopsy_out,
+            _adapter=adapter,
+            _skeleton=skeleton,
+            _decoder_only=True,
+        )
+    finally:
+        if owns_adapter:
+            adapter.close()
+
+
 def _extract_utq_footprint(autopsy_report: dict[str, Any]) -> dict[str, Any]:
     """Extract canonical QuantMark v1.1 footprint & BPW fields from `UTQAdapter.autopsy()`."""
     gib = float(1 << 30)
@@ -1781,6 +1901,39 @@ def resolve_local_or_hf_quant_artifact(
             for part in parts
         ]
         return paths[0]
+    if fmt == "stq":
+        if not quant_file:
+            raise ValueError("--file <pack> is required when downloading an STQ container from HuggingFace")
+        if __package__:
+            from .loaders.stq_adapter import (
+                STQ_CONTAINER_EXT,
+                preflight_stq_part0_header,
+                validate_stq_repo_rel_path,
+            )
+        else:
+            from loaders.stq_adapter import (
+                STQ_CONTAINER_EXT,
+                preflight_stq_part0_header,
+                validate_stq_repo_rel_path,
+            )
+        quant_file = validate_stq_repo_rel_path(quant_file)
+        part1 = Path(hf_hub_download(repo_id=quant, filename=quant_file, revision=commit_sha))
+        # Validate full 64 KiB header, part-0 size, section/part-table bounds, and extra_parts <= 64
+        # before fetching any sibling parts for multi-part v3 packs.
+        _ver, _extra = preflight_stq_part0_header(part1)
+        if _ver == 3 and _extra > 0:
+            _suf = f"-01{STQ_CONTAINER_EXT}"
+            if not quant_file.endswith(_suf):
+                raise ValueError(f"Multi-part STQ pack filename must end with {_suf!r}, got {quant_file!r}")
+            _stem = quant_file[: -len(_suf)]
+            for _i in range(1, _extra + 1):
+                _sib = validate_stq_repo_rel_path(f"{_stem}-{_i + 1:02d}{STQ_CONTAINER_EXT}")
+                hf_hub_download(
+                    repo_id=quant,
+                    filename=_sib,
+                    revision=commit_sha,
+                )
+        return part1
     if fmt in ("exl3", "utq", "mlx"):
         return Path(snapshot_download(repo_id=quant, revision=commit_sha))
     raise ValueError(f"Unsupported local artifact download format: {fmt!r}")
@@ -1845,9 +1998,9 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
 
     raw_fmt = (args.quant_format or args.format or "").strip().lower()
     if not raw_fmt:
-        ap.error("Specify --quant-format (e.g. gguf, exl3, utq, mlx, nvfp4, fp8) or --format (gguf, exl3, utq, mlx, hf)")
-    fmt_in = raw_fmt if raw_fmt in ("gguf", "exl3", "utq", "mlx") else "hf"
-    if args.format and args.format.strip().lower() in ("gguf", "exl3", "utq", "mlx", "hf"):
+        ap.error("Specify --quant-format (e.g. gguf, exl3, utq, mlx, stq, nvfp4, fp8) or --format (gguf, exl3, utq, mlx, stq, hf)")
+    fmt_in = raw_fmt if raw_fmt in ("gguf", "exl3", "utq", "mlx", "stq") else "hf"
+    if args.format and args.format.strip().lower() in ("gguf", "exl3", "utq", "mlx", "stq", "hf"):
         fmt_in = args.format.strip().lower()
     if fmt_in == "hf" and not args.quant_format.strip():
         ap.error("--quant-format (e.g. fp8, nvfp4, mxfp4, awq, int4) is required when using --format hf")
@@ -1874,7 +2027,48 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
     utq_artifact: Path | None = None
     utq_skeleton: Any = None
     utq_adapter: Any = None
-    if fmt_in == "utq":
+    stq_artifact: Path | None = None
+    stq_adapter: Any = None
+    if fmt_in == "stq":
+        if __package__:
+            from .loaders.stq_adapter import STQAdapter
+        else:
+            from loaders.stq_adapter import STQAdapter
+
+        stq_artifact = resolve_local_or_hf_quant_artifact(
+            quant=args.quant,
+            fmt="stq",
+            commit_sha=commit_sha,
+            quant_file=args.file,
+            local_path=args.local_path,
+        )
+        stq_adapter = STQAdapter(stq_artifact, variant=args.file or None)
+        fp = _extract_utq_footprint(stq_adapter.autopsy())
+        if eff_bpw is None and "effective_bpw" in fp:
+            eff_bpw = fp["effective_bpw"]
+        if routed_bpw is None and "routed_bpw" in fp:
+            routed_bpw = fp["routed_bpw"]
+        no_fp_override = (
+            args.disk_size_gib is None
+            and args.gpu_vram_gib is None
+            and args.ram_offload_gib is None
+        )
+        if no_fp_override:
+            if "disk_size_gib" in fp:
+                disk_gib = fp["disk_size_gib"]
+            if "gpu_vram_gib" in fp:
+                gpu_vram_gib = fp["gpu_vram_gib"]
+            if "ram_offload_gib" in fp:
+                ram_offload_gib = fp["ram_offload_gib"]
+            if not offload_note and "offload_note" in fp:
+                offload_note = str(fp["offload_note"])
+            if mtp_excluded_gib is None and "mtp_excluded_gib" in fp:
+                mtp_excluded_gib = fp["mtp_excluded_gib"]
+            if visual_excluded_gib is None and "visual_excluded_gib" in fp:
+                visual_excluded_gib = fp["visual_excluded_gib"]
+            if container_overhead_gib is None and "container_overhead_gib" in fp:
+                container_overhead_gib = fp["container_overhead_gib"]
+    elif fmt_in == "utq":
         import torch
 
         if __package__:
@@ -1941,6 +2135,8 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
     if disk_gib is None:
         if utq_adapter is not None:
             utq_adapter.close()
+        if stq_adapter is not None:
+            stq_adapter.close()
         ap.error("Could not auto-measure disk size; pass --disk-size-gib <GiB>")
 
     pack_dir = ensure_public_exact_teacher_pack(
@@ -1956,10 +2152,13 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
         "exl3": "quantmark_exact_exl3_v1_1",
         "utq": "quantmark_exact_utq_v1_1",
         "mlx": "quantmark_exact_mlx_v1_1",
+        "stq": "quantmark_exact_stq_v1_1",
     }.get(fmt_in)
     if runner_name is None:
         if utq_adapter is not None:
             utq_adapter.close()
+        if stq_adapter is not None:
+            stq_adapter.close()
         raise ValueError(f"Unsupported format: {fmt_in!r}")
 
     lb_fmt = (args.quant_format or fmt_in).strip().lower()
@@ -2011,6 +2210,8 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
     if pre_errs:
         if utq_adapter is not None:
             utq_adapter.close()
+        if stq_adapter is not None:
+            stq_adapter.close()
         for e in pre_errs:
             print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -2054,6 +2255,21 @@ def run_exact_full_standard_cli(argv: list[str] | None = None) -> int:
         )
         row_fn, close_fn = make_mlx_row_logit_fn(artifact, variant=args.file or None, device=args.device,
                                                  qwen4_norms=args.mlx_qwen4_norms)
+    elif fmt_in == "stq":
+        assert stq_artifact is not None and stq_adapter is not None
+        try:
+            teacher_repo = str(manifest.get("teacher_repo") or args.model)
+            teacher_rev = str(manifest.get("teacher_revision") or "") or None
+            row_fn, close_fn = make_stq_row_logit_fn(
+                stq_artifact,
+                variant=args.file or None,
+                config_source=teacher_repo,
+                config_revision=teacher_rev,
+                device=args.device,
+                _adapter=stq_adapter,
+            )
+        finally:
+            stq_adapter.close()
     else:
         assert utq_artifact is not None and utq_adapter is not None
         try:

@@ -1440,3 +1440,139 @@ def test_deepseek41_end_to_end_mapping_engram_and_autopsy(tmp_path: Path) -> Non
     )
     with pytest.raises(ValueError, match="incomplete expert layout|truncated|expert"):
         STQAdapter(inc_pack)
+
+    # Shared engram section helper: tensor omits "section" while meta["engram"]["section"] == "engram"
+    omit_sec_meta = json.loads(json.dumps(meta))
+    omit_sec_meta["tensors"]["per_layer_token_embd.weight"].pop("section", None)
+    omit_sec_pack = tmp_path / f"ds41-engram-sec-fallback{STQ_CONTAINER_EXT}"
+    _write_v2_container(
+        omit_sec_pack,
+        [(n, json.dumps(omit_sec_meta).encode("utf-8") if n == "meta" else b) for n, b in sections],
+    )
+    with STQAdapter(omit_sec_pack) as ad_omit:
+        assert ad_omit.autopsy()["ram_offload_bytes"] == len(eg_payload)
+        assert ad_omit.autopsy()["gpu_vram_bytes"] == len(gguf_buf) + len(experts_buf)
+        got_eg = ad_omit.load_engram_rows(1, [0, 3], dtype=torch.float32).numpy()
+        assert np.array_equal(got_eg, expected["layers.1.engram.embed.weight"][[0, 3]])
+
+    # Fallback loop: blk.1.engram_gate.weight only in dense_i8 (not in meta["tensors"])
+    di8_meta = json.loads(json.dumps(meta))
+    di8_meta["tensors"].pop("blk.1.engram_gate.weight")
+    gate_q_i8 = rng.integers(-100, 101, (4, H), dtype=np.int8)
+    gate_sc = rng.uniform(0.01, 0.05, (4,)).astype("<f4")
+    di8_payload = gate_q_i8.tobytes() + gate_sc.tobytes()
+    di8_meta["dense_i8"] = {
+        "section": "dense_i8",
+        "tensors": {
+            "blk.1.engram_gate.weight": {
+                "offset": 0,
+                "scales_offset": gate_q_i8.nbytes,
+                "in": H,
+                "out": 4,
+            }
+        },
+    }
+    di8_sections = [
+        (n, json.dumps(di8_meta).encode("utf-8") if n == "meta" else b) for n, b in sections
+    ] + [("dense_i8", di8_payload)]
+    di8_pack = tmp_path / f"ds41-engram-gate-di8{STQ_CONTAINER_EXT}"
+    _write_v2_container(di8_pack, di8_sections)
+    with STQAdapter(di8_pack) as ad_di8:
+        assert "layers.1.engram.q_weight" in ad_di8.list_tensors()
+        assert "layers.1.engram.k_weight" in ad_di8.list_tensors()
+        qw_di8 = ad_di8.load_tensor("layers.1.engram.q_weight", dtype=torch.float32).numpy()
+        kw_di8 = ad_di8.load_tensor("layers.1.engram.k_weight", dtype=torch.float32).numpy()
+        expected_gate_di8 = gate_q_i8.astype(np.float32) * gate_sc[:, None]
+        assert qw_di8.shape == (4, H) and kw_di8.shape == (4, H)
+        assert np.allclose(qw_di8 * kw_di8, expected_gate_di8, atol=1e-6)
+
+    # P1 section allowlist: non-PLE/Engram tensor escaping into dspark / vision / custom section must fail closed
+    for bad_sec in ("dspark", "vision", "custom_hidden"):
+        esc_meta = json.loads(json.dumps(meta))
+        esc_meta["tensors"]["blk.0.attn_norm.weight"]["section"] = bad_sec
+        esc_meta["tensors"]["blk.0.attn_norm.weight"]["offset"] = 0
+        esc_sections = [
+            (n, json.dumps(esc_meta).encode("utf-8") if n == "meta" else b) for n, b in sections
+        ] + [(bad_sec, b"\x00" * 4096)]
+        esc_pack = tmp_path / f"ds41-escape-{bad_sec}{STQ_CONTAINER_EXT}"
+        _write_v2_container(esc_pack, esc_sections)
+        with pytest.raises(ValueError, match="disallowed section"):
+            STQAdapter(esc_pack)
+
+    # P1 section allowlist: per_layer_token_embd.weight double-counting via dspark or experts must fail closed
+    for bad_eg_sec in ("dspark", "experts"):
+        dbl_meta = json.loads(json.dumps(meta))
+        dbl_meta["tensors"]["per_layer_token_embd.weight"]["section"] = bad_eg_sec
+        dbl_meta["tensors"]["per_layer_token_embd.weight"]["offset"] = 0
+        dbl_sections = [
+            (n, json.dumps(dbl_meta).encode("utf-8") if n == "meta" else b) for n, b in sections
+        ]
+        if bad_eg_sec == "dspark":
+            dbl_sections.append(("dspark", eg_payload))
+        else:
+            # Make experts section large enough so span check alone wouldn't hide the allowlist check
+            dbl_sections = [
+                (n, (b + b"\x00" * len(eg_payload)) if n == "experts" else b) for n, b in dbl_sections
+            ]
+        dbl_pack = tmp_path / f"ds41-eg-dbl-{bad_eg_sec}{STQ_CONTAINER_EXT}"
+        _write_v2_container(dbl_pack, dbl_sections)
+        with pytest.raises(ValueError, match="disallowed section"):
+            STQAdapter(dbl_pack)
+
+    # P1 section allowlist: meta["engram"]["section"] pointing to dspark must also fail closed
+    eg_meta_bad = json.loads(json.dumps(meta))
+    eg_meta_bad["engram"]["section"] = "dspark"
+    eg_meta_bad["tensors"]["per_layer_token_embd.weight"].pop("section", None)
+    eg_bad_pack = tmp_path / f"ds41-eg-meta-dspark{STQ_CONTAINER_EXT}"
+    _write_v2_container(
+        eg_bad_pack,
+        [(n, json.dumps(eg_meta_bad).encode("utf-8") if n == "meta" else b) for n, b in sections]
+        + [("dspark", eg_payload)],
+    )
+    with pytest.raises(ValueError, match="disallowed"):
+        STQAdapter(eg_bad_pack)
+
+    # P1 section allowlist: companion block redirection (head_i8 / dense_stq / dense_i8 / hc_fp8 -> dspark/vision)
+    companion_cases = [
+        (
+            "head_i8",
+            "dspark",
+            {"section": "dspark", "scales_offset": 0, "in": H, "out": V},
+        ),
+        (
+            "dense_stq",
+            "vision",
+            {
+                "section": "vision",
+                "tensors": {"blk.0.attn_q_a.weight": {"offset": 0, "in": H, "out": 128, "type_id": 196}},
+            },
+        ),
+        (
+            "dense_i8",
+            "dspark",
+            {
+                "section": "dspark",
+                "tensors": {
+                    "blk.0.attn_q_a.weight": {"offset": 0, "scales_offset": 0, "in": H, "out": 128}
+                },
+            },
+        ),
+        (
+            "hc_fp8",
+            "vision",
+            {
+                "section": "vision",
+                "tensors": {"blk.0.hc_attn_fn.weight": {"codes": 0, "scales": 0, "rows": 24, "cols": 4 * H}},
+            },
+        ),
+    ]
+    for comp_name, target_sec, comp_obj in companion_cases:
+        c_meta = json.loads(json.dumps(meta))
+        c_meta[comp_name] = comp_obj
+        c_sections = [
+            (n, json.dumps(c_meta).encode("utf-8") if n == "meta" else b) for n, b in sections
+        ] + [(target_sec, b"\x00" * 65536)]
+        c_pack = tmp_path / f"ds41-comp-{comp_name}-{target_sec}{STQ_CONTAINER_EXT}"
+        _write_v2_container(c_pack, c_sections)
+        with pytest.raises(ValueError, match="disallowed section"):
+            STQAdapter(c_pack)

@@ -1246,26 +1246,114 @@ class STQAdapter(QuantAdapter):
         )
         self._report = self._compute_autopsy()
 
+    # -- Section allowlist & resolution helpers -----------------------------
+
+    _COMPANION_ALLOWED_SECTIONS: dict[str, frozenset[str]] = {
+        "head_i8": frozenset({"head_i8"}),
+        "dense_i8": frozenset({"dense_i8"}),
+        "dense_stq": frozenset({"dense_stq", "stq"}),
+        "stq": frozenset({"dense_stq", "stq"}),
+        "hc_fp8": frozenset({"hc_fp8"}),
+    }
+
+    def _validated_companion_section(
+        self,
+        block_name: str,
+        block: Any,
+        *,
+        require_present: bool = True,
+    ) -> str:
+        """Resolve and strictly validate the container section for a companion weight block."""
+        if not isinstance(block, dict):
+            raise ValueError(f"Companion block {block_name!r}: metadata entry must be an object")
+        allowed = self._COMPANION_ALLOWED_SECTIONS[block_name]
+        raw = block.get("section")
+        if raw is None or raw == "":
+            sec = block_name
+        elif isinstance(raw, str):
+            sec = raw
+        else:
+            raise ValueError(f"Companion block {block_name!r}: invalid section {raw!r}")
+        if sec not in allowed:
+            raise ValueError(
+                f"Companion block {block_name!r}: disallowed section {sec!r} "
+                f"(expected one of {sorted(allowed)})"
+            )
+        if require_present and sec not in self.reader.sections:
+            raise ValueError(
+                f"Companion block {block_name!r}: references missing container section {sec!r}"
+            )
+        return sec
+
+    def _validated_ggml_tensor_section(self, tname: str, td: Any) -> str:
+        """Resolve and strictly validate the container section for a `meta['tensors']` entry."""
+        if not isinstance(td, dict):
+            raise ValueError(f"GGML tensor {tname!r}: metadata entry must be an object")
+        raw_sec = td.get("section")
+        if tname == "per_layer_token_embd.weight":
+            engram_meta = self.reader.meta.get("engram")
+            engram_sec = engram_meta.get("section") if isinstance(engram_meta, dict) else None
+            if engram_sec is not None and engram_sec != "":
+                if not isinstance(engram_sec, str) or engram_sec not in ("gguf", "engram"):
+                    raise ValueError(
+                        f"GGML tensor {tname!r}: disallowed meta['engram']['section'] {engram_sec!r} "
+                        f"(expected 'gguf' or 'engram')"
+                    )
+            if raw_sec is None or raw_sec == "":
+                if engram_sec:
+                    raw_sec = engram_sec
+                elif self.architecture == "deepseek41" and "engram" in self.reader.sections:
+                    raw_sec = "engram"
+                else:
+                    raw_sec = "gguf"
+            if not isinstance(raw_sec, str):
+                raise ValueError(f"GGML tensor {tname!r}: invalid section {raw_sec!r}")
+            if raw_sec not in ("gguf", "engram"):
+                raise ValueError(
+                    f"GGML tensor {tname!r}: disallowed section {raw_sec!r} "
+                    f"(expected 'gguf' or 'engram')"
+                )
+            sec = raw_sec
+        else:
+            if raw_sec is None or raw_sec == "":
+                sec = "gguf"
+            elif isinstance(raw_sec, str):
+                sec = raw_sec
+            else:
+                raise ValueError(f"GGML tensor {tname!r}: invalid section {raw_sec!r}")
+            if sec != "gguf":
+                raise ValueError(
+                    f"GGML tensor {tname!r}: disallowed section {sec!r} "
+                    f"(non-PLE/Engram tensors must live in 'gguf')"
+                )
+        if sec not in self.reader.sections:
+            raise ValueError(
+                f"GGML tensor {tname!r}: references missing container section {sec!r}"
+            )
+        return sec
+
     # -- Container projection resolver (dense_stq -> dense_i8 -> dense) -----
 
     def _resolve_proj_entry(self, bname: str) -> dict[str, Any]:
-        dstq = (self.reader.meta.get("dense_stq") or {}).get("tensors") or {}
+        dstq_block = self.reader.meta.get("dense_stq") or {}
+        dstq = dstq_block.get("tensors") or {}
         if bname in dstq:
             e = dstq[bname]
             return {
                 "kind": "dense_stq",
-                "section": str((self.reader.meta.get("dense_stq") or {}).get("section") or "dense_stq"),
+                "section": self._validated_companion_section("dense_stq", dstq_block),
                 "offset": int(e["offset"]),
                 "in": int(e["in"]),
                 "out": int(e["out"]),
                 "type_id": int(e["type_id"]),
             }
-        di8 = (self.reader.meta.get("dense_i8") or {}).get("tensors") or {}
+        di8_block = self.reader.meta.get("dense_i8") or {}
+        di8 = di8_block.get("tensors") or {}
         if bname in di8:
             e = di8[bname]
             return {
                 "kind": "dense_i8",
-                "section": str((self.reader.meta.get("dense_i8") or {}).get("section") or "dense_i8"),
+                "section": self._validated_companion_section("dense_i8", di8_block),
                 "offset": int(e["offset"]),
                 "scales_offset": int(e["scales_offset"]),
                 "in": int(e["in"]),
@@ -1311,7 +1399,7 @@ class STQAdapter(QuantAdapter):
             e = tensors[bname]
             return {
                 "kind": "hc_fp8",
-                "section": str(hc_meta.get("section") or "hc_fp8"),
+                "section": self._validated_companion_section("hc_fp8", hc_meta),
                 "codes": int(e["codes"]),
                 "scales": int(e["scales"]),
                 "rows": int(e["rows"]),
@@ -1359,10 +1447,11 @@ class STQAdapter(QuantAdapter):
         if "token_embd.weight" not in gguf_tensors:
             raise KeyError("Missing token_embd.weight in meta['tensors']")
         te = gguf_tensors["token_embd.weight"]
+        te_sec = self._validated_ggml_tensor_section("token_embd.weight", te)
         te_cols, te_rows = int(te["shape"][0]), int(te["shape"][1])
         self._logical[f"{pfx}.embed_tokens.weight"] = {
             "kind": "ggml_slice",
-            "section": "gguf",
+            "section": te_sec,
             "offset": int(te["offset"]),
             "type_id": int(te["type_id"]),
             "row_start": 0,
@@ -1371,11 +1460,12 @@ class STQAdapter(QuantAdapter):
         }
 
         # 2. LM head (head_i8 or fallback)
-        if "head_i8" in self.reader.meta and "head_i8" in self.reader.sections:
+        if "head_i8" in self.reader.meta and self.reader.meta["head_i8"] is not None:
             h8 = self.reader.meta["head_i8"]
+            h8_sec = self._validated_companion_section("head_i8", h8)
             self._logical["lm_head.weight"] = {
                 "kind": "dense_i8",
-                "section": str(h8.get("section") or "head_i8"),
+                "section": h8_sec,
                 "offset": 0,
                 "scales_offset": int(h8["scales_offset"]),
                 "in": int(h8["in"]),
@@ -1383,9 +1473,10 @@ class STQAdapter(QuantAdapter):
             }
         elif "output.weight" in gguf_tensors:
             ow = gguf_tensors["output.weight"]
+            ow_sec = self._validated_ggml_tensor_section("output.weight", ow)
             self._logical["lm_head.weight"] = {
                 "kind": "ggml_slice",
-                "section": "gguf",
+                "section": ow_sec,
                 "offset": int(ow["offset"]),
                 "type_id": int(ow["type_id"]),
                 "row_start": 0,
@@ -1594,6 +1685,7 @@ class STQAdapter(QuantAdapter):
                 if "per_layer_token_embd.weight" not in gguf_tensors:
                     raise KeyError("Missing per_layer_token_embd.weight in meta['tensors']")
                 ple_t = gguf_tensors["per_layer_token_embd.weight"]
+                ple_sec = self._validated_ggml_tensor_section("per_layer_token_embd.weight", ple_t)
                 ple_cols, ple_rows = int(ple_t["shape"][0]), int(ple_t["shape"][1])
                 n_shards = _qwen4_ple_shard_count(ple_rows)
                 if n_shards > 1:
@@ -1601,7 +1693,7 @@ class STQAdapter(QuantAdapter):
                     for s_idx in range(n_shards):
                         self._logical[f"{lp}.ple.ple_embedding.ngram_embedding.shard_{s_idx}.weight"] = {
                             "kind": "ggml_slice",
-                            "section": "gguf",
+                            "section": ple_sec,
                             "offset": int(ple_t["offset"]),
                             "type_id": int(ple_t["type_id"]),
                             "row_start": s_idx * rows_per_shard,
@@ -1611,7 +1703,7 @@ class STQAdapter(QuantAdapter):
                 else:
                     self._logical[f"{lp}.ple.ple_embedding.ngram_embedding.weight"] = {
                         "kind": "ggml_slice",
-                        "section": "gguf",
+                        "section": ple_sec,
                         "offset": int(ple_t["offset"]),
                         "type_id": int(ple_t["type_id"]),
                         "row_start": 0,
@@ -1648,7 +1740,8 @@ class STQAdapter(QuantAdapter):
         dstq = (meta.get("dense_stq") or {}).get("tensors") or {}
         di8 = (meta.get("dense_i8") or {}).get("tensors") or {}
 
-        def _ggml_entry(td: dict[str, Any]) -> dict[str, Any]:
+        def _ggml_entry(bname: str, td: dict[str, Any]) -> dict[str, Any]:
+            sec = self._validated_ggml_tensor_section(bname, td)
             raw_shape = [int(d) for d in td["shape"]]
             n_cols = raw_shape[0]
             n_rows = 1
@@ -1657,7 +1750,7 @@ class STQAdapter(QuantAdapter):
             py_shape = tuple(reversed(raw_shape))
             return {
                 "kind": "ggml_slice",
-                "section": str(td.get("section") or "gguf"),
+                "section": sec,
                 "offset": int(td["offset"]),
                 "type_id": int(td["type_id"]),
                 "row_start": 0,
@@ -1670,16 +1763,41 @@ class STQAdapter(QuantAdapter):
             if bname in dstq or bname in di8:
                 return self._resolve_proj_entry(bname)
             if bname in tensors:
-                return _ggml_entry(tensors[bname])
+                return _ggml_entry(bname, tensors[bname])
             raise KeyError(f"deepseek41: missing tensor {bname!r} in pack metadata")
+
+        def _register_layer_tensor(lay: int, suf: str, entry: dict[str, Any]) -> None:
+            if suf == "engram_gate.weight":
+                # Pack fuses (engram.q_weight * engram.k_weight) into engram_gate.weight.
+                # DeepSeek-V4.1 only ever uses the elementwise product `q_weight * k_weight`,
+                # so exposing `q_weight = engram_gate` and `k_weight = ones` is bit-exact.
+                q_key = f"layers.{lay}.engram.q_weight"
+                if q_key in self._logical:
+                    return
+                gate_shape = (
+                    tuple(entry["shape"])
+                    if "shape" in entry
+                    else (int(entry["out"]), int(entry["in"]))
+                )
+                self._logical[q_key] = entry
+                self._logical[f"layers.{lay}.engram.k_weight"] = {
+                    "kind": "ones_const",
+                    "shape": gate_shape,
+                    "synthetic": True,
+                }
+            elif suf in _DEEPSEEK41_LAYER_MAP:
+                hfname = f"layers.{lay}.{_DEEPSEEK41_LAYER_MAP[suf]}"
+                if hfname not in self._logical:
+                    self._logical[hfname] = entry
 
         # 1. Global tensors (embed, head, final norm)
         for bname, hfname in _DEEPSEEK41_GLOBAL_MAP.items():
-            if bname == "output.weight" and "head_i8" in meta and "head_i8" in self.reader.sections:
+            if bname == "output.weight" and "head_i8" in meta and meta["head_i8"] is not None:
                 h8 = meta["head_i8"]
+                h8_sec = self._validated_companion_section("head_i8", h8)
                 self._logical[hfname] = {
                     "kind": "dense_i8",
-                    "section": str(h8.get("section") or "head_i8"),
+                    "section": h8_sec,
                     "offset": 0,
                     "scales_offset": int(h8["scales_offset"]),
                     "in": int(h8["in"]),
@@ -1697,24 +1815,8 @@ class STQAdapter(QuantAdapter):
                 continue
             lay = int(m.group(1))
             suf = m.group(2)
-            if suf == "engram_gate.weight":
-                # Pack fuses (engram.q_weight * engram.k_weight) into engram_gate.weight.
-                # DeepSeek-V4.1 only ever uses the elementwise product `q_weight * k_weight`,
-                # so exposing `q_weight = engram_gate` and `k_weight = ones` is bit-exact.
-                entry = _resolve_ds41_tensor(bname)
-                gate_shape = (
-                    tuple(entry["shape"])
-                    if "shape" in entry
-                    else (int(entry["out"]), int(entry["in"]))
-                )
-                self._logical[f"layers.{lay}.engram.q_weight"] = entry
-                self._logical[f"layers.{lay}.engram.k_weight"] = {
-                    "kind": "ones_const",
-                    "shape": gate_shape,
-                    "synthetic": True,
-                }
-            elif suf in _DEEPSEEK41_LAYER_MAP:
-                self._logical[f"layers.{lay}.{_DEEPSEEK41_LAYER_MAP[suf]}"] = _resolve_ds41_tensor(bname)
+            if suf == "engram_gate.weight" or suf in _DEEPSEEK41_LAYER_MAP:
+                _register_layer_tensor(lay, suf, _resolve_ds41_tensor(bname))
 
         # Also map any dense_stq / dense_i8 layer overrides not duplicated in meta["tensors"]
         for extra_map in (dstq, di8):
@@ -1723,10 +1825,8 @@ class STQAdapter(QuantAdapter):
                 if m is None:
                     continue
                 lay, suf = int(m.group(1)), m.group(2)
-                if suf in _DEEPSEEK41_LAYER_MAP:
-                    hfname = f"layers.{lay}.{_DEEPSEEK41_LAYER_MAP[suf]}"
-                    if hfname not in self._logical:
-                        self._logical[hfname] = self._resolve_proj_entry(bname)
+                if suf == "engram_gate.weight" or suf in _DEEPSEEK41_LAYER_MAP:
+                    _register_layer_tensor(lay, suf, self._resolve_proj_entry(bname))
 
         # 3. NVMe-streamed Engram tables split per engram layer (e.g. layers 1 and 14)
         engram_meta = meta.get("engram") or {}
@@ -1735,7 +1835,7 @@ class STQAdapter(QuantAdapter):
             eg_shape = et.get("shape")
             if not isinstance(eg_shape, (list, tuple)) or len(eg_shape) != 2:
                 raise ValueError(f"deepseek41: invalid Engram table shape {eg_shape!r}")
-            eg_sec = str(et.get("section") or engram_meta.get("section") or "engram")
+            eg_sec = self._validated_ggml_tensor_section("per_layer_token_embd.weight", et)
             eg_cols, eg_total_rows = int(eg_shape[0]), int(eg_shape[1])
             eg_tid = int(et["type_id"])
             eg_off = int(et["offset"])
@@ -1876,9 +1976,9 @@ class STQAdapter(QuantAdapter):
             block = self.reader.meta.get(sec_key)
             if not isinstance(block, dict) or not isinstance(block.get("tensors"), dict):
                 continue
-            sec_name = str(block.get("section") or sec_key)
-            if sec_name not in self.reader.sections:
+            if not block["tensors"]:
                 continue
+            sec_name = self._validated_companion_section(sec_key, block)
             for tname, td in block["tensors"].items():
                 if not isinstance(td, dict) or "type_id" not in td or not is_pair1_type(td["type_id"]):
                     continue
@@ -2201,19 +2301,21 @@ class STQAdapter(QuantAdapter):
         if not isinstance(gguf_tensors, dict):
             raise ValueError("meta['tensors'] must be a mapping")
 
-        # Validate every declared GGML tensor's geometry, section bounds, optional `bytes`, and non-overlap per section
+        # Validate companion block section allowlists unconditionally (prevents VRAM accounting escape)
+        for comp_name in ("head_i8", "dense_i8", "dense_stq", "stq", "hc_fp8"):
+            block = meta.get(comp_name)
+            if block is None:
+                continue
+            has_payload = comp_name == "head_i8" or bool(isinstance(block, dict) and block.get("tensors"))
+            self._validated_companion_section(comp_name, block, require_present=has_payload)
+
+        # Validate every declared GGML tensor's allowlisted section, geometry, bounds, optional `bytes`, and non-overlap
         gguf_spans: dict[str, tuple[int, int]] = {}
         gguf_sections: dict[str, str] = {}
         if gguf_tensors:
             intervals_by_sec: dict[str, list[tuple[int, int, str]]] = {}
             for tname, td in gguf_tensors.items():
-                if not isinstance(td, dict):
-                    raise ValueError(f"GGML tensor {tname!r}: metadata entry must be an object")
-                sec_name = str(td.get("section") or "gguf")
-                if sec_name not in self.reader.sections:
-                    raise ValueError(
-                        f"GGML tensor {tname!r}: references missing container section {sec_name!r}"
-                    )
+                sec_name = self._validated_ggml_tensor_section(tname, td)
                 sec_size = self.reader.sections[sec_name].size
                 off, sz = self._validated_gguf_tensor_span(tname, td, sec_size)
                 gguf_spans[tname] = (off, sz)
